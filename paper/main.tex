@@ -14,7 +14,7 @@
 \begin{document}
 \title{Delay-Aware Bias Control for Auxiliary-Loss-Free\\Load Balancing in Mixture-of-Experts Training}
 \author{\IEEEauthorblockN{Yaser Alesh}
-\IEEEauthorblockA{Khalifa University, Abu Dhabi, UAE}}
+\IEEEauthorblockA{Khalifa University, Abu Dhabi, UAE\quad 100067945@ku.ac.ae}}
 \maketitle
 
 \begin{abstract}
@@ -39,7 +39,7 @@ is an auxiliary balancing loss~\cite{fedus2022switch}, but its gradient competes
 
 Wang et al.~\cite{wang2024alf}, and DeepSeek-V3~\cite{deepseekv3} after them, removed that conflict. They add a bias
 $b_i$ to each expert's router score \emph{for top-$k$ selection only}, and after every step move it by a fixed amount $u$
-against the sign of the expert's load error: an overloaded expert becomes slightly less attractive, an underloaded one
+against the sign of the expert's load error. An overloaded expert becomes slightly less attractive, an underloaded one
 slightly more. No gradient flows through this update, so the training objective is untouched.
 
 From an HPC point of view this update is a feedback loop. It measures the loads, acts on the bias, and the router
@@ -47,24 +47,24 @@ responds at the next step. In data-parallel or expert-parallel training the meas
 be summed over all GPUs. If that reduction is overlapped with computation, sampled every few steps or queued behind
 gradient traffic, the controller acts on loads that are $d$ steps old. Control theory warns that delay destabilises integrating loops, yet
 the published analyses of this update assume the current, or at most the previous, step's loads. This paper measures what
-delay does to the loop and what to do about it, through three hypotheses:
+delay does to the loop and what to do about it, through three hypotheses.
 
-\textbf{H1}: delay turns the fixed-rate update into a limit cycle whose period, $2(2d{+}1)$ steps, and amplitude, which
+\textbf{H1.} Delay turns the fixed-rate update into a limit cycle whose period, $2(2d{+}1)$ steps, and amplitude, which
 grows with $2d{+}1$, can be predicted and are visible in real training.
 
-\textbf{H2}: a controller that sets its gain and its step from the delay lowers the imbalance under delay at no
+\textbf{H2.} A controller that sets its gain and its step from the delay lowers the imbalance under delay at no
 perplexity cost, and changes nothing when there is no delay.
 
-\textbf{H3}: on a real two-node system the natural staleness is small, because the telemetry message is tiny and
+\textbf{H3.} On a real two-node system the natural staleness is small, because the telemetry message is tiny and
 therefore latency-bound.
 
 We test them with an equal-token study against three published controllers, at 16 and 64 experts, under constant and
 variable delay and on two H200 nodes, plus a roofline of the step and of the telemetry all-reduce. Except for the H200
-staleness measurement, every delay is \emph{imposed in software}: we study what happens \emph{if} the signal is stale.
+staleness measurement, every delay is \emph{imposed in software}, so we study what happens \emph{if} the signal is stale.
 
 \section{Related Work}
 \emph{Load balancing.} Auxiliary losses~\cite{fedus2022switch} trade balance against the LM objective, and their batch
-scope matters~\cite{qiu2025demons}; loss-free biasing~\cite{wang2024alf,deepseekv3} avoids this interference. Han and Zhong~\cite{han2025theory} analyse it as
+scope matters~\cite{qiu2025demons}, whereas loss-free biasing~\cite{wang2024alf,deepseekv3} avoids this interference. Han and Zhong~\cite{han2025theory} analyse it as
 a primal-dual method with convergence guarantees, assuming the current load is available at each iteration.
 
 \emph{The control view.} Hou and Yurtsever~\cite{hou2026feedback} cast the auxiliary loss as a proportional controller
@@ -94,7 +94,7 @@ training time.
 \textbf{Limit cycle and stability bound (H1).} For one expert, the delayed fixed rule is
 $x(t{+}1)=x(t)-ug\,\mathrm{sign}(x(t-d))$. After $x$ crosses zero, the rule keeps pushing in the old direction for $d$
 more steps before it sees the crossing, so it overshoots by the same amount every time. The loop settles into a limit
-cycle with peak-to-peak amplitude $ug(2d{+}1)$ and period $2(2d{+}1)$ steps; our unit tests confirm both within 2\% for
+cycle with peak-to-peak amplitude $ug(2d{+}1)$ and period $2(2d{+}1)$ steps, and our unit tests confirm both within 2\% for
 $d\in\{0,1,4,16\}$. The sign rule has no gain to lower, only this amplitude. A smaller $u$ shrinks the swing but slows the
 response to a load change by the same factor, so retuning $u$ only moves along one trade-off curve that worsens with $d$.
 A linear rule $x(t{+}1)=x(t)-Kx(t-d)$ is stable if and only if $0<K<2\sin(\pi/(2(2d{+}1)))$~\cite{levin1976}, so the
@@ -116,7 +116,7 @@ $\hat d$ is the delay the rule assumes. It must be known or measured.
 
 \textbf{Baselines.} We compare against the fixed rate~\cite{wang2024alf} ($u{=}10^{-3}$, and $3{\cdot}10^{-4}$ as a slower
 variant), PID(I)~\cite{hou2026feedback} ($b\leftarrow b-kr$), ID Balancing~\cite{jin2026idbal}
-($b\leftarrow b+k_ie+k_d\mathbb 1[e_{t-1}\Delta e>0]\Delta e$ with $e=-r$, then re-centring), and an auxiliary loss
+($b\leftarrow b+k_ie+k_d\mathbf{1}[e_{t-1}\Delta e>0]\Delta e$ with $e=-r$, then re-centring), and an auxiliary loss
 ($\alpha{=}0.01$). To keep the comparison fair, every controller's gains were screened on a separate tuning seed (10) at
 $d\in\{0,16\}$, and that seed is excluded from every reported mean. The screen selected PID(I) $k{=}3{\cdot}10^{-3}$ and ID
 Balancing $k_i{=}k_d{=}10^{-3}$ at $E{=}16$, and $10^{-3}$ and $3{\cdot}10^{-3}$ respectively at $E{=}64$. The
@@ -161,8 +161,8 @@ Delay-aware (ours) & 0.150$\pm$0.006 & 0.156$\pm$0.004 & 0.201$\pm$0.006 & 142.0
 \end{table*}
 
 \textbf{H1: the limit cycle is real.} With $u{=}10^{-3}$ and $d{=}16$, the spectrum of the bias increments peaks at periods
-of 66.3, 66.3 and 69.3 steps on the three seeds, against the predicted $2(2d{+}1)=66$ (Fig.~\ref{fig:lc}); without delay
-there is no peak. The amplitude matches too: the delay adds a slow load swing (beyond a 10-step moving average) of sd 0.073, while a triangle wave of
+of 66.3, 66.3 and 69.3 steps on the three seeds, against the predicted $2(2d{+}1)=66$ (Fig.~\ref{fig:lc}), while without delay
+there is no peak. The amplitude matches too, as the delay adds a slow load swing (beyond a 10-step moving average) of sd 0.073, while a triangle wave of
 peak-to-peak $ug(2d{+}1)$ with the measured $g{=}7.61$ predicts $0.001\cdot7.61\cdot33/\sqrt{12}=0.072$.
 
 \begin{figure}[t]
@@ -178,7 +178,7 @@ fixed rate at $d{=}16$ peaks at the predicted period 66.}
 \textbf{H2: better than the fixed rate, not better than every controller} (Table~\ref{tab:cmp}). At
 $d{=}16$ the delay-aware rule reaches 0.201 against 0.281 for the fixed rate. It is better on all three seeds (paired
 $-0.064$, $-0.093$, $-0.083$), with equal PPL (142.0\pmm2.4 vs 144.0\pmm0.9). At $d{=}0$ and $d{=}4$ it ties the fixed
-rate (0.150 vs 0.157; 0.156 vs 0.159), which is what H2 predicts. Retuning the fixed rate does not close the gap
+rate (0.150 vs 0.157 and 0.156 vs 0.159), which is what H2 predicts. Retuning the fixed rate does not close the gap
 (Table~\ref{tab:abl}). The slower $u{=}3{\cdot}10^{-4}$ reaches 0.250 but would drop 14.9\% of tokens at capacity factor
 1.25, against 7.7\% for our rule, and $u{=}3{\cdot}10^{-3}$ enters the limit cycle (0.711). The published controllers
 change the picture. \textbf{ID Balancing is best at $d{=}16$} (0.170, better than ours on every seed), and
@@ -246,7 +246,7 @@ $d$ & Controller & \Tmv & Settled & FW PPL & Wiki PPL\\
 \vspace{-3mm}
 \end{table}
 
-\textbf{Distribution shift.} We switch the data from FineWeb to WikiText for the middle 30\% of training and back (Table~\ref{tab:shift}). Without delay every controller re-settles after all six shifts; the auxiliary loss
+\textbf{Distribution shift.} We switch the data from FineWeb to WikiText for the middle 30\% of training and back (Table~\ref{tab:shift}). Without delay every controller re-settles after all six shifts, and the auxiliary loss
 balances worst (0.235). With
 $d{=}16$ the fixed rate re-settles after only 1 of 6 shifts and the slower rate after 2, while our rule settles after 5
 and ID Balancing after all 6. WikiText PPL is within seed noise for all controllers, and the aux-loss, fixed-rate and delay-aware runs
@@ -255,7 +255,7 @@ controllers do not change convergence speed. In this uncontended suite the mean 
 controller, so the controllers' own overhead is negligible.
 
 \textbf{More experts.} At $E{=}64$ the ranking at $d{=}16$ is unchanged (ID Balancing 0.237 $<$ ours 0.249 $<$ PID(I)
-0.270 $<$ fixed 0.279), and ours again beats the fixed rate on every seed. Delay hurts about $3\times$ less: the fixed rate
+0.270 $<$ fixed 0.279), and ours again beats the fixed rate on every seed. Delay hurts about $3\times$ less, as the fixed rate
 loses $+0.039$ from $d{=}0$ to $d{=}16$, against $+0.124$ at $E{=}16$. The logged loads explain most of this. The
 delay-induced slow swing is 0.045 at $E{=}64$ against 0.073 at $E{=}16$. The lower plant gain at $E{=}64$ (6.2 vs 7.6)
 accounts for part of the difference, since the formula then predicts 0.059. The measured swing is 77\% of that prediction,
@@ -264,7 +264,7 @@ and we did not test what explains the rest.
 \textbf{H3: real telemetry is fresh.} With no imposed lag, asynchronous counts over RoCE were applied after 0.5 steps on average (maximum 1, in a 100-step
 probe), and probes over NVLink and plain TCP sockets also stayed at about one step. The all-reduce timings in
 Fig.~\ref{fig:comm} explain why. They follow $t=\alpha+n/\beta$ with $\alpha{=}29$\,\textmu s and $\beta{=}16$\,GB/s.
-The 384\,B telemetry message is deep in the latency-bound regime: 29\,\textmu s, about 0.05\% of a 63\,ms step. The 318\,MB
+The 384\,B telemetry message is deep in the latency-bound regime at 29\,\textmu s, about 0.05\% of a 63\,ms step. The 318\,MB
 gradient all-reduce, by contrast, is bandwidth-bound at 19.9\,ms. A count reduction therefore completes long before the
 next step.
 
@@ -279,10 +279,10 @@ latency-bound, gradients bandwidth-bound.}
 \end{figure}
 
 To test the controllers on real hardware anyway, we imposed staleness (Table~\ref{tab:h200}). With sync telemetry the two
-rules tie (0.147 vs 0.149). With an 8-step lag the delay-aware rule wins on every seed (0.159 vs 0.187; paired $-0.036$,
-$-0.026$, $-0.023$). In sampled mode, telling the rule the mean age ($\hat d{=}8$; the realised mean is 7.5) gives 0.199,
-against 0.213 with $\hat d{=}0$ and 0.238 for the fixed rate. This replicates the single-GPU picture on different hardware:
-no gain without delay, a clear gain with it. Async telemetry is not measurably faster per step (63.4 vs 65.3\,ms over all
+rules tie (0.147 vs 0.149). With an 8-step lag the delay-aware rule wins on every seed (0.159 vs 0.187, paired $-0.036$,
+$-0.026$, $-0.023$). In sampled mode, telling the rule the mean age ($\hat d{=}8$, where the realised mean is 7.5) gives 0.199,
+against 0.213 with $\hat d{=}0$ and 0.238 for the fixed rate. This replicates the single-GPU picture on different hardware,
+showing no gain without delay and a clear gain with it. Async telemetry is not measurably faster per step (63.4 vs 65.3\,ms over all
 runs, within the run-to-run spread).
 
 \begin{table}[t]
@@ -315,7 +315,7 @@ separately (forward and backward, bf16, real modules) and compared wall time wit
 launch-bound parts from GPU-bound ones. The parts add up to the measured step within 1\%. Against measured ceilings
 (RTX 5070 Ti: 92\,TFLOP/s, 712\,GB/s, 7.4\,\textmu s per eager op), the $E{=}64$ step is $4\times$ slower than $E{=}16$
 (420 vs 107\,ms) at equal FLOPs (1.52 vs 1.51\,TFLOP). The expert loop takes 317\,ms (75\% of the step) with the GPU 89\%
-busy, so it is not launch-bound: it is \emph{memory-bound} at about 2\,FLOP/B, on the memory slope of the roofline. The cause is the
+busy, so it is not launch-bound, because it is \emph{memory-bound} at about 2\,FLOP/B on the memory slope of the roofline. The cause is the
 autograd backward of each per-expert slice, which writes a zero-filled gradient the size of the whole tensor and
 accumulates it. \texttt{fill\_} and \texttt{add\_} take 89\% of the loop's GPU time and the GEMMs only about 6\%, and this
 traffic grows with $E$. One batched GEMM over $[E,1024,d]$ blocks would give a projected 121\,ms. Both
@@ -352,16 +352,16 @@ Setup & Lag & $\bar d$ & Age & Fixed & Delay-aw. & ID Bal.\\
 cv 0.5 (\emph{jitter}) and delivered measurements in order, as NCCL does. A late measurement then holds back the ones
 behind it, so the realised age exceeds the drawn mean (Table~\ref{tab:var}). On the H200 pair (mean 8, realised age 12.3)
 our rule still beats the fixed rate (0.194 vs 0.233), but not ID Balancing (0.168). On one GPU (mean 16, age 28) it degrades
-to 0.458, while ID Balancing holds 0.217. A gain derived from $\hat d$ is only as good as $\hat d$; in simulation, assuming
+to 0.458, while ID Balancing holds 0.217. A gain derived from $\hat d$ is only as good as $\hat d$. In simulation, assuming
 $\hat d{=}0$ diverges at $d\ge4$.
 
 \textbf{Positive feedback.} In a straggler model the lag grows with imbalance, $\bar d(0.5+2.5\,\mathrm{MaxVio})$, capped
-at $4\bar d$. At mean 16 every controller runs away: imbalance delays the signal, the stale signal worsens the imbalance,
+at $4\bar d$. At mean 16 every controller runs away because imbalance delays the signal, the stale signal worsens the imbalance,
 and the age stays at the 64-step cap (\tmv{} 2.6--4.4). At mean 8 the loop survives, and the better balancer also receives
 fresher data (age 19, 18 and 16 for fixed, ours and ID Balancing).
 
 \textbf{Seed sensitivity.} PID(I) at $d{=}16$ gives 0.378, 0.151 and 0.296 on the three seeds. A linear gain tuned
-without regard to delay sits near the delayed stability bound. ID Balancing shows the same risk at larger gains: on the
+without regard to delay sits near the delayed stability bound. ID Balancing shows the same risk at larger gains. On the
 tuning seed, $k_i{=}k_d{=}3{\cdot}10^{-3}$ and
 $6{\cdot}10^{-3}$ were fine at $d{=}0$ (0.154, 0.148) but reached 0.209 and 1.82 at $d{=}16$.
 
@@ -372,15 +372,15 @@ MaxVio tracks the single worst expert while drops track the total overflow. Conc
 which metric matters for the deployment.
 
 \section{Discussion}
-The step bound, not the delay model, is what helped; the delay model helps only when the delay is known, and ID
-Balancing needs no delay estimate. In practice, measure the telemetry age first: on two nodes it was 0--1 steps, where
-every controller tied.
+The step bound, not the delay model, is what helped. The delay model helps only when the delay is known, and ID
+Balancing needs no delay estimate. In practice, measure the telemetry age first, since on two nodes it was 0--1 steps and every
+controller tied.
 
 \section{Limitations and Conclusion}
-Delays other than the measured 0--1 steps were imposed; training was data-parallel on at most two GPUs with one model
-size per $E$ and 25M tokens; three seeds and one tuning seed; no stability proof for the saturated stochastic loop.
+Delays other than the measured 0--1 steps were imposed, training was data-parallel on at most two GPUs with one model
+size per $E$ and 25M tokens across three seeds and one tuning seed, and we give no stability proof for the saturated stochastic loop.
 
-In short, delay makes the DeepSeek update oscillate predictably; a bounded step removes most of the penalty, and a
+In short, delay makes the DeepSeek update oscillate predictably. A bounded step removes most of the penalty, and a
 small-gain ID controller is more robust.
 
 \bibliographystyle{IEEEtran}
