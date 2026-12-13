@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MoE Balancing Explainer</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Keeping experts balanced when the information arrives late</h1>
+<p class="lede">An explanation of the whole project: what a Mixture-of-Experts model is, why its experts need balancing,
+why late load information breaks the standard balancing rule, what we built to fix it, and what the experiments
+actually showed, including the parts that did not go our way.</p>
+
+<div class="prose">
+<h2>The story in five steps</h2>
+<ol class="plain">
+<li><b>The setting.</b> A Mixture-of-Experts (MoE) language model sends every token to a few of its many small
+sub-networks ("experts"). If too many tokens go to the same expert, that expert becomes a bottleneck and tokens get
+dropped. So the router has to be kept <i>balanced</i>. <a href="moe.html">More →</a></li>
+<li><b>The standard fix.</b> DeepSeek's "loss-free" method gives every expert a small bias. After each training step
+it looks at how many tokens each expert got, nudges overloaded experts' bias down by a fixed amount and underloaded
+ones up. That is a <i>feedback controller</i>. <a href="controllers.html">More →</a></li>
+<li><b>The problem.</b> On many GPUs, the token counts have to be collected over the network. If you don't want to
+wait for them, the controller acts on counts that are several steps old. A fixed-size nudge based on old
+information overshoots, and the bias starts to swing back and forth. Control theory predicts exactly this.
+<a href="control.html">More →</a></li>
+<li><b>Our fix.</b> A <i>delay-aware</i> controller: it is told (or estimates) how old its information is, predicts
+the effect of the nudges it has already made but cannot see yet, and picks its step size from a stability bound
+that depends on the delay. <a href="controllers.html#da">More →</a></li>
+<li><b>The tests.</b> An 80M-parameter MoE trained on 25M tokens of FineWeb-Edu, 3 random seeds per setting:
+simulated delays of 0, 4 and 16 steps on one GPU; real asynchronous communication between two H200 nodes;
+a comparison with two controllers published in 2026; and a repeat with 64 instead of 16 experts.
+<a href="setup.html">More →</a></li>
+</ol>
+</div>
+
+<h2>The main result in one picture</h2>
+<figure class="fig" id="f1">
+  <div class="fig-title">How much worse does balance get when the load information is 16 steps old?</div>
+  <div class="fig-sub">16 experts. * the slower fixed rate was only run with delay. Tail MaxVio = how overloaded the busiest expert is at the end of training
+    (0.20 means 20% more tokens than its fair share). Lower is better. Mean of 3 seeds.</div>
+  <div id="c1"></div>
+</figure>
+<div class="prose">
+<p>Without delay, every balancer is about equally good (≈0.15). With a 16-step delay the DeepSeek fixed-rate rule gets
+much worse (0.157 → 0.281), and simply making its steps smaller does not help (the 3e-4 row). Our delay-aware rule
+loses much less (0.150 → 0.201). But <b>ID Balancing</b>, a controller published in 2026, loses even less
+(0.160 → 0.170). That last point matters for how the project is presented. See
+<a href="comparison.html">the comparison page</a>.</p>
+</div>
+
+<h2>What we can claim, and what we can't</h2>
+<div class="stat">
+  <div><b>≈2.4×</b><span>smaller delay penalty than the fixed rate at 16 experts (+0.051 vs +0.124)</span></div>
+  <div><b>3 / 3</b><span>seeds where delay-aware beats the fixed rate at d = 16, both at 16 and at 64 experts</span></div>
+  <div><b>0.170</b><span>ID Balancing at d = 16: better than ours (0.201) on every seed</span></div>
+  <div><b>≈3×</b><span>smaller delay penalty for the fixed rate at 64 experts (+0.039 vs +0.124): the problem shrinks</span></div>
+</div>
+<div class="cards">
+  <div class="card"><h3>Solid</h3>Delayed load information makes the standard fixed-step bias rule clearly worse, the
+    reason is understood (overshoot of a fixed step under delay), and our controller removes most of that damage at
+    the same model quality. Holds on every seed, on real 2-node hardware, and at 64 experts.</div>
+  <div class="card"><h3>Honest negative</h3>A small proportional gain (ID Balancing) balances better than our
+    controller under delay. Our analysis explains why: a small proportional gain sits inside the stability bound.
+    Our controller's step is capped so tightly that it behaves almost like a fixed step.</div>
+  <div class="card"><h3>Scope</h3>Delay is mostly simulated; the real 2-node lag was only about 1 step, so 8 steps
+    were imposed. One model size, 3 seeds. With 64 fine-grained experts the delay effect is about three times smaller, mainly because the oscillation itself is smaller.</div>
+</div>
+
+<h2>How to read this site</h2>
+<div class="prose">
+<p>Pages 2–4 explain the concepts (MoE, feedback control, the balancers). Page 5 explains how the experiments were
+set up. Pages 6–9 are the results, one question per page. Page 10 says what it all means for the report and
+interview, and page 11 is a glossary. Every chart has a hover tooltip and the exact numbers in a table underneath.
+All numbers come from <code>results/</code> through <code>scripts/build_explainer_data.py</code>, so rerunning that
+script after new runs updates the charts.</p>
+</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+X.draw(() => {
+  const D = DATA.e16_fw, S = X.SPEC16;
+  const keys = ["fixed", "fixed3", "pidi", "da", "idbal"];
+  const g = (k, d) => X.pick(D, r => r.ctrl === S[k] && r.delay === d, "tail_maxvio");
+  const rows = keys.map(k => {
+    const a = k === "fixed3" ? { mean: null, values: [] } : g(k, 0), b = g(k, 16);
+    return { label: X.CTRL[k].name + (k === "fixed3" ? " *" : ""), color: X.CTRL[k].color, a: a.mean, b: b.mean, aSeeds: a.values, bSeeds: b.values };
+  });
+  X.dumbbell(document.getElementById("c1"), { rows, aLabel: "no delay (d = 0)", bLabel: "16-step delay (d = 16)",
+    x: { min: 0.1, max: 0.4, label: "tail MaxVio (lower = better balanced)", fmt: v => v.toFixed(2) } });
+});
+</script>
+</body></html>

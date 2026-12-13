@@ -1,0 +1,37 @@
+CA 'mlx5_0'
+	CA type: MT4123
+		State: Active
+		Rate: 200
+CA 'mlx5_1'
+	CA type: MT4123
+		State: Active
+		Rate: 200
+CA 'mlx5_2'
+	CA type: MT4123
+		State: Active
+		Rate: 200
+CA 'mlx5_3'
+	CA type: MT4123
+		State: Active
+		Rate: 200
+CA 'mlx5_4'
+	CA type: MT4123
+		State: Active
+		Rate: 200
+CA 'mlx5_5'
+	CA type: MT4123
+		State: Active
+		Rate: 200
+lo               UNKNOWN        <ipv4> ::1/128 
+eno8303          DOWN           
+eno12399np0      UP             <ipv4> <ipv6-link-local> 
+eno12409np1      UP             <ipv6-link-local> 
+eno8403          DOWN           
+enp60s0np0       UP             <ipv6-link-local> 
+enp77s0np0       UP             <ipv6-link-local> 
+enp94s0np0       UP             <ipv6-link-local> 
+enp156s0np0      UP             <ipv6-link-local> 
+enp188s0np0      UP             <ipv6-link-local> 
+enp220s0np0      UP             <ipv6-link-local> 
+dpc0.3514@enp60s0np0 UP             <ipv4> <ipv4> <ipv6-link-local> 
+dpc1.3514@enp77s0np0 UP             <ipv4> <ipv6-link-local> 

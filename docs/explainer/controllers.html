@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Balancers Compared</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>The balancers compared in this project</h1>
+<p class="lede">Five ways to keep the experts balanced: one classic, one industry standard, ours, and two published
+in 2026. What each one does, where it comes from, and the settings used.</p>
+
+<div class="prose">
+<p>All the bias-based controllers below share the same frame: once per training step, they get the (possibly delayed)
+load of each expert and return a new bias. The bias only affects which experts are <i>chosen</i>, never the gate
+weights or the gradient. All are written as plain numpy in <code>moe_lb/controllers.py</code>, so the same code runs
+in the simulator, on one GPU and on the H200 cluster. After each update the biases are re-centred (their mean is
+subtracted), since only differences between experts matter.</p>
+<p>Notation: <i>r<sub>i</sub></i> = E × load<sub>i</sub> − 1 is the expert's relative overload as the controller
+<i>sees</i> it (possibly <i>d</i> steps old). <i>e<sub>i</sub></i> = −<i>r<sub>i</sub></i> is the same thing with the
+opposite sign (positive = underloaded).</p>
+</div>
+
+<figure class="fig">
+  <div class="fig-title">How far each rule moves the bias, for a given measured error</div>
+  <div class="fig-sub">Bias decrease per step (in units of 0.001) against the measured overload r of one expert, at the
+    16-expert settings. Hover to read values.</div>
+  <div id="steps"></div>
+  <figcaption>The fixed rule always moves a full step. Delay-aware does nothing inside its deadband (|r| < 0.08 until an
+  expert is "active") and a full step outside it: its proportional part is so steep that the cap always applies. PID(I)
+  and ID Balancing are proportional: their steps are 3 to 10 times smaller for typical errors of 0.1–0.3.
+  The derivative part of ID Balancing is not drawn; it only adds to the step while an error is growing.</figcaption>
+</figure>
+
+<div class="cards">
+  <div class="card" id="aux">
+    <h3><span class="swatch" style="background:var(--c-aux)"></span>Auxiliary loss</h3>
+    <div class="who">Shazeer et al. 2017; GShard, Switch Transformer (2020–21)</div>
+    Not a controller: an extra loss term <code>α · E · Σ f_i P_i</code> pushes the router towards balance through the
+    gradient. No bias, so delay doesn't apply to it; it is only run at d = 0, as a reference.
+    <br><b>Setting:</b> α = 0.01.
+  </div>
+  <div class="card" id="fixed">
+    <h3><span class="swatch" style="background:var(--c-fixed)"></span>Fixed rate (DeepSeek)</h3>
+    <div class="who">Wang et al. 2024, "Auxiliary-loss-free load balancing"; DeepSeek-V3</div>
+    <code>b_i += u · sign(e_i)</code>. Every step, a fixed nudge of size <i>u</i>. Simple and robust, and the
+    industry baseline. Ignores the size of the error and the delay.
+    <br><b>Setting:</b> u = 0.001 (the published default). We also test u = 0.0003 (slower) and larger rates.
+  </div>
+  <div class="card" id="da">
+    <h3><span class="swatch" style="background:var(--c-da)"></span>Delay-aware (ours)</h3>
+    <div class="who">this project</div>
+    Predicts the effect of its own recent steps (Smith predictor), takes its gain from the stability bound for the
+    assumed delay d̂, caps the step at u<sub>max</sub>, and ignores small errors (deadband 0.08 / 0.04).
+    Details on <a href="control.html">page 3</a>.
+    <br><b>Setting:</b> u<sub>max</sub> = 0.001, η = 0.5, d̂ = true delay, ĝ re-measured every 20 steps.
+  </div>
+  <div class="card" id="pidi">
+    <h3><span class="swatch" style="background:var(--c-pidi)"></span>PID(I)</h3>
+    <div class="who">Hou &amp; Yurtsever 2026 (arXiv 2611.09252, as cited in the code)</div>
+    <code>b_i += k · e_i</code>. The "integral-only" member of the PID family: a proportional step instead of
+    a sign. The paper frames loss-free balancing as integral control, like we do.
+    <br><b>Setting:</b> k = 0.003 (16 experts), k = 0.001 (64 experts), tuned on seed 10.
+  </div>
+  <div class="card" id="idbal">
+    <h3><span class="swatch" style="background:var(--c-idbal)"></span>ID Balancing</h3>
+    <div class="who">Jin et al. 2026, Qwen (arXiv 2609.39137, as cited in the code)</div>
+    <code>b_i += ki · e_i + kd · [error growing] · Δe_i</code>. An integral term plus a derivative term that only
+    acts while an expert's imbalance is getting worse, to brake drifts early. Published defaults (ki = kd = 0.006) are
+    for 768 experts, so we re-tuned.
+    <br><b>Setting:</b> ki = kd = 0.001 (16 experts), 0.003 (64 experts), tuned on seed 10.
+  </div>
+</div>
+<div class="warn"><b>Check before citing</b>
+The PID(I) and ID Balancing rules were reconstructed from the papers' abstracts and algorithm descriptions as read on
+2026-11-26. They should be checked against the full papers before the report cites them as exact reproductions.</div>
+
+<div class="prose">
+<h2>Side by side</h2>
+</div>
+<div id="tbl"></div>
+
+<div class="prose">
+<h2>Other variants that appear in the results</h2>
+<ul>
+<li><b>Fixed rate with other step sizes</b> (u = 0.003 and 0.01): to check whether the fixed rule just needs a
+different step size under delay. It doesn't. See <a href="results.html#rate">page 6</a>.</li>
+<li><b>Delay-aware ablations</b>: u<sub>max</sub> = 0.0003 or 0.003 (different cap), η = 0.25 or 0.9 (gentler or bolder
+gain), and no deadband. They show which parts matter. A version without the predictor (<code>smith=false</code>) was only
+run with the earlier, larger cap, so it is not a clean ablation and isn't reported.</li>
+<li><b>Earlier delay-aware default</b> (u<sub>max</sub> = 0.005): the first version, before the cap of 0.001 was chosen
+on the tuning seed. It appears in some early runs and is not part of the reported results.</li>
+</ul>
+<h2>Why these exact settings?</h2>
+<p>Every gain was chosen on a separate <b>tuning seed</b> (seed 10) and then reported on seeds 0, 1 and 2, which
+were never used for choosing. The same rule was applied to every controller: pick the setting with the best tail MaxVio
+<i>and</i> perplexity at d = 16. This gives the published controllers their best chance under delay. How this works is
+on <a href="setup.html#tuning">page 5</a>; the screening results are on <a href="comparison.html#tuning">page 8</a>.</p>
+</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+X.draw(() => {
+  const xs = []; for (let i = -300; i <= 300; i++) xs.push(i / 1000);
+  const mk = fn => xs.map(r => [r, fn(r) * 1000]);
+  X.line(document.getElementById("steps"), { height: 300, series: [
+      { name: "Fixed (u = 0.001)", color: "--c-fixed", pts: mk(r => r === 0 ? 0 : 0.001 * Math.sign(r)) },
+      { name: "Delay-aware", color: "--c-da", pts: mk(r => Math.abs(r) < 0.08 ? 0 : Math.sign(r) * Math.min(0.001, 0.133 * Math.abs(r))) },
+      { name: "PID(I) (k = 0.003)", color: "--c-pidi", pts: mk(r => 0.003 * r) },
+      { name: "ID Balancing (ki = 0.001)", color: "--c-idbal", pts: mk(r => 0.001 * r) }],
+    x: { min: -0.3, max: 0.3, label: "measured overload r of the expert", ticks: [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3], fmt: v => v.toFixed(1), tipFmt: v => "r = " + v.toFixed(2) },
+    y: { min: -1.2, max: 1.2, label: "bias decrease per step (× 0.001)", ticks: [-1, -0.5, 0, 0.5, 1], fmt: v => v.toFixed(1), tipFmt: v => v.toFixed(2) + " × 0.001" },
+    labelRoom: 170 });
+  X.table(document.getElementById("tbl"), [["", "n"], ["step depends on error size?", "p"], ["uses the delay?", "d"],
+      ["needs gradient?", "g"], ["setting, 16 experts", "s16"], ["setting, 64 experts", "s64"]], [
+    { n: X.sw("aux") + "Auxiliary loss", p: "–", d: "–", g: "yes", s16: "α = 0.01", s64: "α = 0.01" },
+    { n: X.sw("fixed") + "Fixed rate", p: "no (sign)", d: "no", g: "no", s16: "u = 0.001", s64: "u = 0.001" },
+    { n: X.sw("da") + "Delay-aware", p: "in principle, but capped", d: "yes", g: "no", s16: "u<sub>max</sub> = 0.001", s64: "u<sub>max</sub> = 0.001", _hl: true },
+    { n: X.sw("pidi") + "PID(I)", p: "yes", d: "no", g: "no", s16: "k = 0.003", s64: "k = 0.001" },
+    { n: X.sw("idbal") + "ID Balancing", p: "yes (+ derivative)", d: "no", g: "no", s16: "ki = kd = 0.001", s64: "ki = kd = 0.003" }]);
+});
+</script>
+</body></html>

@@ -1,0 +1,2 @@
+h200-node-C: GPU 0: NVIDIA H200
+h200-node-A: GPU 0: NVIDIA H200

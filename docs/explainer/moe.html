@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MoE and Load Balancing</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Mixture-of-Experts and why it needs balancing</h1>
+<p class="lede">What the model is, what "load" means, why an unbalanced router is a problem, and the two standard ways
+of fixing it.</p>
+
+<div class="prose">
+<h2>From a normal transformer to a Mixture-of-Experts</h2>
+<p>A transformer language model is a stack of identical layers. Each layer has two parts: <b>attention</b>, which
+lets every token look at the tokens before it, and a <b>feed-forward network</b> (FFN), a small two-layer neural
+network applied to every token separately. Most of the parameters, and most of the compute, sit in the FFNs.</p>
+<p>A <b>Mixture-of-Experts</b> (MoE) layer replaces the single FFN with many smaller FFNs called <b>experts</b>, plus
+a tiny <b>router</b>. For each token the router produces a score per expert, and only the top-<i>k</i> experts are
+run for that token. Their outputs are added together, weighted by the router's scores (the <b>gates</b>).</p>
+</div>
+
+<figure class="fig">
+  <div class="fig-title">One MoE layer (16 experts, each token uses 2)</div>
+  <svg viewBox="0 0 760 250" role="img" aria-label="Diagram of token routing to experts" style="width:100%;height:auto;display:block">
+    <style>
+      .bx{fill:var(--surface-2);stroke:var(--border)} .tx{fill:var(--text);font-size:13px} .tx2{fill:var(--text-2);font-size:12px}
+      .ar{stroke:var(--text-3);stroke-width:1.5;fill:none} .hot{fill:var(--c-da);opacity:.85} .ex{fill:var(--surface);stroke:var(--border)}
+    </style>
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" style="fill:var(--text-3)"/></marker></defs>
+    <rect x="10" y="100" width="90" height="44" rx="8" class="bx"/><text x="55" y="127" text-anchor="middle" class="tx">token x</text>
+    <path d="M100,122H150" class="ar" marker-end="url(#ah)"/>
+    <rect x="152" y="84" width="130" height="76" rx="8" class="bx"/>
+    <text x="217" y="110" text-anchor="middle" class="tx">router</text>
+    <text x="217" y="128" text-anchor="middle" class="tx2">score s = σ(W x)</text>
+    <text x="217" y="145" text-anchor="middle" class="tx2">pick top-2 of s + b</text>
+    <g id="experts"></g>
+    <path d="M282,105C330,105 330,58 372,58" class="ar" marker-end="url(#ah)"/>
+    <path d="M282,140C330,140 330,186 372,186" class="ar" marker-end="url(#ah)"/>
+    <path d="M640,122H668" class="ar" marker-end="url(#ah)"/>
+    <rect x="670" y="100" width="82" height="44" rx="8" class="bx"/><text x="711" y="120" text-anchor="middle" class="tx">g₁·E₃(x)</text><text x="711" y="136" text-anchor="middle" class="tx">+ g₂·E₁₁(x)</text>
+    <text x="505" y="240" text-anchor="middle" class="tx2">16 experts. Only the 2 chosen ones run for this token (highlighted)</text>
+  </svg>
+</figure>
+<script>
+(() => { const g = document.getElementById("experts");
+  for (let i = 0; i < 16; i++) { const r = Math.floor(i / 8), c = i % 8, x = 376 + c * 33, y = 36 + r * 128;
+    const on = i === 3 || i === 11;
+    X.S("rect", { x, y, width: 28, height: 46, rx: 5, class: on ? "hot" : "ex" }, g);
+    X.T(g, x + 14, y + 28, "E" + i, { "text-anchor": "middle", style: `font-size:10.5px;fill:${on ? "#fff" : "var(--text-2)"}` }); }
+})();
+</script>
+
+<div class="prose">
+<p>The point of this is that the model can have many parameters (more knowledge) while each token only pays for a few
+of them (less compute). Our model has <b>79.5M parameters in total but only 30M are used per token</b>:
+6 layers, 16 experts per layer, each token goes to 2 of them. About 19M of the parameters are the vocabulary
+embedding.</p>
+
+<h3>The router, in a little more detail</h3>
+<p>For a token with hidden vector <i>x</i>, the router computes one score per expert, <i>s<sub>i</sub></i> =
+sigmoid(<i>w<sub>i</sub></i>·<i>x</i>), a number between 0 and 1. The two experts with the highest scores are
+chosen. The gate weights are the chosen scores, normalised to sum to 1. The router's weights <i>w</i> are learned
+along with everything else.</p>
+<p>The router has no reason, on its own, to spread tokens evenly. Early in training a few experts happen to be
+slightly better, the router sends them more tokens, they improve faster, and they get even more tokens. Left alone,
+this "rich get richer" loop ends with a handful of experts doing everything and the rest wasted.</p>
+
+<h2>What "load" and "imbalance" mean</h2>
+<p>In one training step the model processes 32 sequences × 256 tokens = 8,192 tokens. With top-2 routing that is
+16,384 <b>token-slots</b> per layer. If the router were perfectly fair, each of the 16 experts would get
+16,384 / 16 = 1,024. An expert's <b>load</b> is the share of slots it actually got. We measure it relative to the fair
+share:</p>
+</div>
+<div class="eq">r_i = E × load_i − 1          r_i = 0: exactly fair    r_i = +0.3: 30% overloaded    r_i = −1: no tokens at all</div>
+<div class="prose">
+<p><b>MaxVio</b> ("maximum violation", from Wang et al. 2024) is the largest <i>r<sub>i</sub></i> in a layer: how
+overloaded the busiest expert is. It is the main number in this project. We average it over the 6 layers, and
+<b>tail MaxVio</b> means its average over the last 20% of training (the last 610 steps), when the
+model has settled. A MaxVio of 0.20 means the busiest expert gets 20% more tokens than its fair share.</p>
+</div>
+
+<figure class="fig">
+  <div class="fig-title">Load on the 16 experts of one layer, early in training vs at the end</div>
+  <div class="fig-sub">Load as a multiple of the fair share (1 = fair). Fixed-rate balancer, no delay, seed 0.
+    Bars above the capacity line would have tokens dropped.</div>
+  <div class="grid2"><div><div class="fig-sub"><b>Step 30</b>: two experts take almost everything</div><div id="ls1"></div></div>
+  <div><div class="fig-sub"><b>Step 3,050</b>: all experts close to fair</div><div id="ls2"></div></div></div>
+  <figcaption>With top-2 routing, an expert can get at most 8× its fair share (every token picks it). At step 30
+  two experts are near that limit and most are almost unused. By the end, the balancer has pulled every expert to
+  within about ±10% of fair.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>Why imbalance is a problem</h2>
+<ul>
+<li><b>Wasted model.</b> An expert that gets no tokens never learns anything; its parameters are dead weight.</li>
+<li><b>Waiting on the slowest expert.</b> In large-scale training, experts are spread over many GPUs (expert
+parallelism). Every GPU has to wait for the one holding the busiest expert, so the step time is set by the
+<i>maximum</i> load, not the average. This is why the metric is the <i>max</i> violation.</li>
+<li><b>Dropped tokens.</b> Real systems give each expert a fixed buffer, its <b>capacity</b>, usually a
+<b>capacity factor</b> such as 1.25 times its fair share. Tokens beyond the capacity are <b>dropped</b>: they skip the
+expert and lose that computation. We use capacity factor 1.25 and report the share of slots that <i>would</i> be dropped
+(<b>drop %</b>). We only measure it; nothing is actually dropped in our training, so all controllers train on
+identical computations.</li>
+</ul>
+
+<h2>Two ways to balance the router</h2>
+<h3>1. Auxiliary loss (the classic approach)</h3>
+<p>Used by Switch Transformer and GShard. An extra term is added to the training loss that is smallest when load is
+even: <code>α · E · Σ f_i · P_i</code>, where <i>f<sub>i</sub></i> is the fraction of tokens sent to expert <i>i</i>
+and <i>P<sub>i</sub></i> its average router probability. Gradient descent then pushes the router towards balance.
+The drawback: this gradient competes with the language-modelling gradient. A strong α balances well but hurts model
+quality; a weak α balances poorly. We use α = 0.01 as a reference point.</p>
+
+<h3>2. Loss-free balancing with an expert bias (DeepSeek)</h3>
+<p>Proposed by Wang et al. (2024) and used in DeepSeek-V3. Each expert gets a bias <i>b<sub>i</sub></i> that is added
+to its score <b>only when choosing the top-k</b> (<code>top-k of s + b</code>), never to the gate weights and never
+through a gradient. After each step, the bias is adjusted from the measured loads: overloaded experts become a bit
+less attractive, underloaded ones a bit more. The language-modelling gradient is untouched.</p>
+<p>This bias update is a small <b>feedback controller</b>: measure the load, compare it to the target, adjust. The rest
+of the project is about how that controller behaves when its measurements arrive late.
+<a href="control.html">Next page: feedback, delay and stability →</a></p>
+
+<h2>Where the load information comes from, and why it can be late</h2>
+<p>On one GPU, the counts are available right after the step. In data-parallel training on many GPUs, each GPU only
+sees its own part of the batch. To know the global load, the counts have to be summed across all GPUs over the network
+(an <b>all-reduce</b>). You can either wait for that every step (<b>synchronous</b>), which costs time, or let it
+run in the background and use the result when it arrives (<b>asynchronous</b>), which means the controller works with
+counts that are a few steps old. Systems that only gather statistics every so often (periodic telemetry) have
+the same issue. How old the information is, in steps, is called the <b>delay</b> or <b>staleness</b>,
+written <i>d</i>.</p>
+</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+X.draw(() => {
+  const L = DATA.load_snapshot;
+  const opt = v => ({ values: v.map(r => r + 1), color: "--c-da", over: 1.25, overColor: "--c-fixed", y: { min: 0, max: 8, ticks: [0, 1, 2, 4, 6, 8], fmt: v => v + "×" },
+    hlines: [{ y: 1, label: "fair share" }, { y: 1.25, label: "", dash: "2 3" }], height: 230, x: { label: "expert" } });
+  X.bars(document.getElementById("ls1"), opt(L.early));
+  X.bars(document.getElementById("ls2"), opt(L.late));
+});
+</script>
+</body></html>

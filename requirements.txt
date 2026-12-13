@@ -1,0 +1,8 @@
+torch>=2.4        # tested on CPU 2.15 here; target GPU env: 2.10.0+cu130 (sm_120)
+numpy
+pandas
+matplotlib
+tabulate
+pytest
+datasets          # only for scripts/prepare_data.py
+transformers      # only for scripts/prepare_data.py (GPT-2 tokenizer)

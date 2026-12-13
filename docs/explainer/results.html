@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Main Results, 16 Experts</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Main results: 16 experts, simulated delay</h1>
+<p class="lede">The core experiment: does delay hurt the DeepSeek fixed-rate balancer, does a better-chosen step size
+fix it, and does our delay-aware controller help? Single GPU, delays of 0, 4 and 16 steps, 3 seeds each.
+The 2026 controllers are left for <a href="comparison.html">page 8</a> to keep this page readable.</p>
+
+<h2>1. Delay hurts the fixed rate; our controller holds up</h2>
+<figure class="fig">
+  <div class="fig-title">Tail MaxVio as the delay grows</div>
+  <div class="fig-sub">Lines connect the means of 3 seeds; faint dots are the individual seeds. Lower is better.</div>
+  <div id="vd"></div>
+  <figcaption>At d = 0 and d = 4 the fixed rate and the delay-aware controller are equally good (≈0.15–0.16). At d = 16 the
+  fixed rate rises to 0.281 while delay-aware rises only to 0.201, on every seed. The slower fixed rate (3e-4) is worse
+  everywhere: smaller steps reduce the oscillation but can't keep up with the router. The auxiliary loss (d = 0 only) is
+  less balanced (0.203) but drops the fewest tokens, see the table.</figcaption>
+</figure>
+<div id="t1"></div>
+<div class="prose">
+<p><b>Model quality.</b> Perplexity differences between controllers are within 2–3 points, about the same as the
+spread between seeds, so <b>no controller makes the model measurably better or worse</b>. The claim is about balance at
+equal quality, not about perplexity.</p>
+<p><b>Dropped tokens</b> follow the same pattern as MaxVio: under delay the fixed rate would drop 8.1% of token-slots and
+delay-aware 7.7%. The slow fixed rate drops about 15%, because many experts stay overloaded for long stretches.</p>
+</div>
+
+<h2>2. Over the course of training</h2>
+<figure class="fig">
+  <div class="fig-title">MaxVio during training (seed 0, 50-step moving average)</div>
+  <div class="fig-sub">All runs start very unbalanced (MaxVio above 3: the router collapses early, see
+    <a href="moe.html">page 2</a>). Log scale, so the early collapse and the late differences are both visible.</div>
+  <div id="tr"></div>
+  <figcaption>Pulling the router back from the early collapse takes a long time: without delay MaxVio first drops below
+  0.3 at step ≈1,100, with a 16-step delay only at ≈1,700 (delay-aware) and ≈1,900 (fixed). Late in training, the fixed rate
+  under delay stays around 0.28, while delay-aware ends near 0.19–0.21, between it and the no-delay case. Since "tail
+  MaxVio" only covers the last 20% of training, the slower early recovery under delay is an additional cost that the
+  main metric doesn't show.</figcaption>
+</figure>
+
+<h2 id="rate">3. Is it just the wrong step size? No.</h2>
+<div class="prose">
+<p>The obvious objection: maybe the fixed rate just needs a different step size when there is delay. We tried
+smaller and larger steps at d = 16, and the same for our controller's settings.</p>
+</div>
+<figure class="fig">
+  <div class="fig-title">Tail MaxVio at d = 16 for different step sizes and controller variants</div>
+  <div class="fig-sub">Dots are seeds 0, 1, 2; the black tick is their mean. Values above 0.75 are drawn at the edge.</div>
+  <div id="rt"></div>
+  <figcaption>No fixed step size works at d = 16: 3e-4 is too slow, 1e-3 oscillates, 3e-3 oscillates more (≈0.7) and
+  1e-2 collapses completely (≈3.2, off the chart). All delay-aware variants with a cap of 0.001 or more (0.18–0.24) beat
+  every fixed rate. The one with the smallest cap (0.0003, mean 0.244) is about level with the slow fixed rate (0.250),
+  because it is equally slow. Apart from that, the variants differ by little, so the exact settings are not critical. Two variants (η = 0.9 and no
+  deadband) look slightly better than the chosen setting, but they were not chosen in advance and the difference is within
+  seed noise, so they are reported as ablations, not as improvements.</figcaption>
+</figure>
+
+<h2 id="shift">4. Recovering from a sudden change in the data</h2>
+<div class="prose">
+<p>In these runs the training data switches from FineWeb-Edu to WikiText at 40% of training and back at 70%. The router
+suddenly sees different text and the load is thrown off balance. A good controller should bring it back quickly.</p>
+</div>
+<figure class="fig">
+  <div class="fig-title">MaxVio around the data shifts, d = 16 (seed 0, 50-step moving average)</div>
+  <div class="fig-sub">Shaded: the WikiText segment. The dashed line is the 0.25 threshold used for "settled".</div>
+  <div id="sh"></div>
+</figure>
+<div id="t2"></div>
+<div class="prose">
+<p>With 16 steps of delay, the delay-aware controller settles back below 0.25 after 5 of the 6 shift events (3 seeds × 2
+shifts), the fixed rate after only 1 of 6 and the slow fixed rate after 2 of 6. Without delay, the fixed rate and
+delay-aware recover every time (6 of 6) and the slow fixed rate only in 3 of 6. (On page 8:
+ID Balancing recovers in 6 of 6.)</p>
+</div>
+
+<div class="key"><b>Summary of this page</b>
+With 16 experts, a 16-step delay makes the DeepSeek fixed-rate balancer clearly worse (0.157 → 0.281). No step size
+fixes it. Our delay-aware controller loses much less (0.150 → 0.201), on every seed, recovers from data shifts much
+more reliably, and the model quality is the same.</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+const D = DATA.e16_fw, S = X.SPEC16;
+const P = (spec, d, fld = "tail_maxvio") => X.pick(D, r => r.ctrl === spec && r.delay === d, fld);
+X.draw(() => {
+  const ser = (k, ds) => ({ name: X.CTRL[k].short, color: X.CTRL[k].color, markers: true,
+    pts: ds.map((d, i) => [d, P(S[k], d).mean]), dots: ds.map(d => [d, P(S[k], d).values]) });
+  X.line(document.getElementById("vd"), { height: 320, series: [ser("fixed", [0, 4, 16]), ser("fixed3", [4, 16]), ser("da", [0, 4, 16]), ser("aux", [0])],
+    x: { min: -0.5, max: 16.5, label: "delay d (steps)", ticks: [0, 4, 16], fmt: v => "d = " + v },
+    y: { min: 0.1, max: 0.35, label: "tail MaxVio", ticks: [0.1, 0.15, 0.2, 0.25, 0.3, 0.35], fmt: v => v.toFixed(2) }, labelRoom: 100 });
+  const rows = [];
+  for (const d of [0, 4, 16]) for (const k of ["aux", "fixed", "fixed3", "da"]) {
+    const t = P(S[k], d); if (!t.n) continue;
+    rows.push({ k, d, t, ppl: P(S[k], d, "final_fw_ppl"), wiki: P(S[k], d, "final_wiki_ppl"), drop: P(S[k], d, "mean_drop"), _hl: k === "da" });
+  }
+  X.table(document.getElementById("t1"), [["controller", r => X.sw(r.k) + X.CTRL[r.k].name], ["delay", r => r.d],
+    ["tail MaxVio", r => `<b>${X.f(r.t.mean)}</b> ± ${X.f(r.t.sd)}`], ["FineWeb PPL", r => X.f(r.ppl.mean, 1) + " ± " + X.f(r.ppl.sd, 1)],
+    ["Wiki PPL", r => X.f(r.wiki.mean, 0)], ["drop %", r => X.f(100 * r.drop.mean, 1)]], rows);
+});
+X.draw(() => {
+  const T = DATA.traces, L = a => a.map(([x, y]) => [x, Math.log10(Math.max(y, 0.1))]);
+  X.line(document.getElementById("tr"), { height: 300, series: [
+      { name: "Fixed, no delay", color: "--c-fixed3", pts: L(T.fixed_d0) },
+      { name: "Fixed, d = 16", color: "--c-fixed", pts: L(T.fixed_d16) },
+      { name: "Delay-aware, d = 16", color: "--c-da", pts: L(T.da_d16) }],
+    x: { min: 0, max: 3050, label: "training step", ticks: [0, 500, 1000, 1500, 2000, 2500, 3000] },
+    y: { min: Math.log10(0.1), max: Math.log10(5), label: "MaxVio (log scale)", ticks: [0.1, 0.2, 0.5, 1, 2, 5].map(Math.log10), fmt: v => +(10 ** v).toPrecision(1), tipFmt: v => (10 ** v).toFixed(3) }, labelRoom: 150 });
+});
+X.draw(() => {
+  const g = (spec) => P(spec, 16).values;
+  const rows = [
+    { label: "Fixed u = 0.0003", spec: "fixed:u=0.0003", color: "--c-fixed" },
+    { label: "Fixed u = 0.001 (DeepSeek)", spec: "fixed:u=0.001", color: "--c-fixed" },
+    { label: "Fixed u = 0.003", spec: "fixed:u=0.003", color: "--c-fixed" },
+    { label: "Fixed u = 0.01", spec: "fixed:u=0.01", color: "--c-fixed" },
+    { label: "Delay-aware, cap 0.0003", spec: "delayaware:umax=0.0003", color: "--c-da", sep: true },
+    { label: "Delay-aware, cap 0.001 (chosen)", spec: "delayaware:umax=0.001", color: "--c-da" },
+    { label: "Delay-aware, cap 0.003", spec: "delayaware:umax=0.003", color: "--c-da" },
+    { label: "Delay-aware, η = 0.25", spec: "delayaware:umax=0.001,eta=0.25", color: "--c-da" },
+    { label: "Delay-aware, η = 0.9", spec: "delayaware:umax=0.001,eta=0.9", color: "--c-da" },
+    { label: "Delay-aware, no deadband", spec: "delayaware:umax=0.001,hi=0.0,lo=0.0", color: "--c-da" },
+  ].map(r => Object.assign(r, { values: g(r.spec) })).filter(r => r.values.length);
+  rows.forEach(r => { if (Math.max(...r.values) > 0.75) r.note = "off the chart (values above 0.75)"; });
+  X.strip(document.getElementById("rt"), { rows, x: { min: 0.1, max: 0.75, label: "tail MaxVio at d = 16", ticks: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], fmt: v => v.toFixed(1) }, labelW: 250 });
+});
+X.draw(() => {
+  const T = DATA.traces, n = 3051;
+  X.line(document.getElementById("sh"), { height: 300, series: [
+      { name: "Fixed 1e-3", color: "--c-fixed", pts: T.shift_fixed_d16 },
+      { name: "Delay-aware", color: "--c-da", pts: T.shift_da_d16 }],
+    x: { min: 0, max: 3050, label: "training step", ticks: [0, 500, 1000, 1500, 2000, 2500, 3000] },
+    y: { min: 0, max: 0.8, label: "MaxVio", ticks: [0, 0.2, 0.4, 0.6, 0.8], fmt: v => v.toFixed(1), tipFmt: v => v.toFixed(3) },
+    bands: [{ x0: Math.round(0.4 * n), x1: Math.round(0.7 * n), label: "WikiText" }], hlines: [{ y: 0.25, label: "settled = below 0.25", left: true, below: true }], labelRoom: 100 });
+  const SH = DATA.e16_shift, rows = [];
+  for (const d of [0, 16]) for (const k of ["aux", "fixed", "fixed3", "da"]) {
+    const rr = SH.filter(r => r.ctrl === S[k] && r.delay === d); if (!rr.length) continue;
+    const ev = rr.flatMap(r => r.settle_after_shift), ok = ev.filter(v => v != null);
+    rows.push({ k, d, ok: ok.length, n: ev.length, med: ok.length ? ok.sort((a, b) => a - b)[Math.floor(ok.length / 2)] : null,
+      tail: X.pick(rr, () => true, "tail_maxvio").mean, wiki: X.pick(rr, () => true, "final_wiki_ppl").mean, _hl: k === "da" });
+  }
+  X.table(document.getElementById("t2"), [["controller", r => X.sw(r.k) + X.CTRL[r.k].name], ["delay", "d"],
+    ["settled events", r => `<b>${r.ok} / ${r.n}</b>`], ["median settle (steps)", r => r.med ?? "–"],
+    ["tail MaxVio", r => X.f(r.tail)], ["Wiki PPL", r => X.f(r.wiki, 0)]], rows);
+});
+</script>
+</body></html>

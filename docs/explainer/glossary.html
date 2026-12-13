@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Glossary</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Glossary</h1>
+<p class="lede">Every term used on these pages, in plain words, alphabetically.</p>
+
+<dl class="gloss">
+<dt>Active parameters</dt><dd>The parameters actually used for one token. In an MoE only the chosen experts run, so this is
+much smaller than the total (30M of 79.5M here). <span class="see">→ page 2</span></dd>
+<dt>All-reduce</dt><dd>A collective network operation: every GPU contributes a vector and every GPU receives the sum (or
+average). Used for gradients and, in this project, for the per-expert token counts. <span class="see">→ page 7</span></dd>
+<dt>Async (asynchronous) telemetry</dt><dd>Collecting the global load counts in the background without waiting for them;
+the controller uses each result when it arrives, so it acts on slightly old information. <span class="see">→ page 7</span></dd>
+<dt>Auxiliary loss</dt><dd>An extra term in the training loss that is smallest when experts are evenly used. Balances through
+the gradient, at some cost to model quality. <span class="see">→ page 2</span></dd>
+<dt>Ballast</dt><dd>Dummy network traffic we queued before each counts transfer so they genuinely waited behind other
+data, as on a busy network.</dd>
+<dt>bf16 (bfloat16)</dt><dd>A 16-bit number format used for most of the arithmetic during training, to save memory and time.</dd>
+<dt>Bias (expert bias)</dt><dd>A number per expert added to its router score when choosing the top-k, but not to the gate
+weight. Raising it makes the expert more likely to be chosen. The balancing controllers adjust it. <span class="see">→ page 2</span></dd>
+<dt>Capacity, capacity factor</dt><dd>The maximum number of token-slots an expert processes per step, as a multiple of its
+fair share (1.25 here). Tokens beyond it are dropped in real systems.</dd>
+<dt>Controller</dt><dd>A rule that measures something, compares it with a target and adjusts an input to reduce the
+difference. Here: measures expert loads, adjusts biases. <span class="see">→ page 3</span></dd>
+<dt>CV (coefficient of variation)</dt><dd>Standard deviation of the expert loads divided by their mean; another imbalance
+measure, recorded but not used for conclusions.</dd>
+<dt>d, delay, staleness</dt><dd>How many steps old the load information is when the controller uses it. d = 0: the loads of
+the step just finished.</dd>
+<dt>d̂ (d-hat)</dt><dd>The delay the delay-aware controller <i>assumes</i>. Normally the true delay; on the 2-node runs set
+to 8, the typical real age.</dd>
+<dt>Data parallelism, DDP</dt><dd>Training on several GPUs by giving each a different part of the batch and averaging the
+gradients. DDP is PyTorch's standard implementation; we averaged gradients manually because DDP fails when an expert
+receives no tokens.</dd>
+<dt>Deadband, hysteresis</dt><dd>A zone of small errors in which the controller does nothing, so it doesn't react to noise.
+With hysteresis the zone has two edges: an expert starts being adjusted above 0.08 and stops below 0.04.
+<span class="see">→ page 3</span></dd>
+<dt>Derivative term</dt><dd>The part of a PID controller that reacts to how fast the error is changing; it brakes early.
+ID Balancing uses it only while an error is growing.</dd>
+<dt>Distribution shift</dt><dd>A sudden change in the kind of data seen during training (here FineWeb-Edu → WikiText →
+FineWeb-Edu), which upsets the router's balance.</dd>
+<dt>Drop %, dropped tokens</dt><dd>The share of token-slots above an expert's capacity. We only measure it; nothing is
+actually dropped.</dd>
+<dt>Equal token budget</dt><dd>Every run trains on exactly the same number of tokens (25M), so comparisons are fair.</dd>
+<dt>Expert</dt><dd>One of the small feed-forward networks inside an MoE layer.</dd>
+<dt>Expert parallelism</dt><dd>Placing different experts on different GPUs. Makes balance matter for speed, because all GPUs
+wait for the one with the busiest expert.</dd>
+<dt>Fine-grained experts</dt><dd>Splitting each expert into several smaller ones and choosing proportionally more per token
+(here 16/top-2 → 64/top-8), keeping parameters and compute the same. <span class="see">→ page 9</span></dd>
+<dt>FineWeb-Edu</dt><dd>A large, filtered collection of educational web pages; our training data.</dd>
+<dt>Fixed rate (sign rule)</dt><dd>DeepSeek's bias update: move every bias by a fixed amount u per step towards balance,
+ignoring how large the error is.</dd>
+<dt>g, plant gain</dt><dd>How strongly an expert's load reacts to its bias: a bias change of 0.01 changes the relative load by
+about g × 0.01. Measured during training: ≈7.5 at 16 experts, ≈6 at 64.</dd>
+<dt>Gain, loop gain K</dt><dd>How strongly a proportional controller reacts. The loop gain K = k × g is the controller gain
+times the plant gain, and it decides stability.</dd>
+<dt>Gain scheduling</dt><dd>Choosing the controller's gain from a known condition, here the delay, instead of fixing it by hand.</dd>
+<dt>Gate weights</dt><dd>The weights used to add up the chosen experts' outputs; the normalised router scores.</dd>
+<dt>H200</dt><dd>NVIDIA's data-centre GPU (141 GB of memory) on the university cluster.</dd>
+<dt>Integral controller</dt><dd>A controller whose output is the running sum of its corrections. The expert bias is one.</dd>
+<dt>Limit cycle</dt><dd>A permanent, self-sustaining oscillation. The fixed-step rule under delay settles into one whose size
+grows with the delay. <span class="see">→ page 3</span></dd>
+<dt>Load, load fraction</dt><dd>The share of a layer's token-slots that went to one expert in a step.</dd>
+<dt>Loss-free balancing</dt><dd>Balancing with an expert bias instead of an auxiliary loss (Wang et al. 2024; DeepSeek-V3).</dd>
+<dt>MaxVio, tail MaxVio</dt><dd>Load of the busiest expert relative to fair share, minus 1. "Tail" = averaged over the last
+20% of training. The main balance metric. <span class="see">→ page 2</span></dd>
+<dt>MoE (Mixture-of-Experts)</dt><dd>A layer made of many experts plus a router that sends each token to a few of them.</dd>
+<dt>NCCL</dt><dd>NVIDIA's library for GPU-to-GPU communication (all-reduce etc.), used by PyTorch.</dd>
+<dt>Perplexity (PPL)</dt><dd>A measure of how well a language model predicts text; roughly the number of equally likely
+choices it is torn between per token. Lower is better.</dd>
+<dt>PID controller</dt><dd>The classic controller with Proportional, Integral and Derivative parts.</dd>
+<dt>Plant</dt><dd>Control-theory word for the system being controlled; here the router.</dd>
+<dt>Proportional step</dt><dd>A correction proportional to the size of the error: large errors, large steps; small errors,
+small steps.</dd>
+<dt>r, relative load error</dt><dd>r = E × load − 1: 0 is fair, +0.3 is 30% overloaded, −1 is unused.</dd>
+<dt>RoCE</dt><dd>RDMA over Converged Ethernet: a fast way for machines to exchange data directly between memories over
+Ethernet; the cluster's network for our 2-node runs.</dd>
+<dt>Router</dt><dd>The small layer that scores the experts for each token and picks the top-k.</dd>
+<dt>Sampled (periodic) telemetry</dt><dd>Refreshing the global loads only every few steps (16 here) and reusing the last
+snapshot in between.</dd>
+<dt>Seed</dt><dd>The number that fixes all randomness of a run. Seeds 0–2 are reported; seed 10 is used only for tuning.</dd>
+<dt>Settle time</dt><dd>After a data shift, the number of steps until MaxVio stays below 0.25.</dd>
+<dt>Slurm, array job</dt><dd>The cluster's job scheduler. An array job submits many similar jobs at once; we used one array
+task per training run.</dd>
+<dt>Smith predictor</dt><dd>A classic way to control a delayed system: add the predicted effect of the recent actions whose
+results are not yet visible. <span class="see">→ page 3</span></dd>
+<dt>Stability bound</dt><dd>The largest loop gain at which a delayed proportional loop still settles:
+K &lt; 2·sin(π / (2(2d+1))), about 0.095 at d = 16.</dd>
+<dt>Sync (synchronous) telemetry</dt><dd>Waiting for the global load counts every step before continuing. No delay, but
+slower.</dd>
+<dt>Token-slot</dt><dd>One (token, chosen expert) pair. With top-2 every token fills two slots.</dd>
+<dt>Top-k routing</dt><dd>Sending each token to the k experts with the highest (biased) scores.</dd>
+<dt>Tuning seed</dt><dd>Seed 10: used only to choose controller settings, never for reported results.</dd>
+<dt>WikiText-103</dt><dd>A collection of Wikipedia articles; used for evaluation and for the data-shift segment.</dd>
+</dl>
+
+<div class="pager"></div>
+</main></div>
+</body></html>

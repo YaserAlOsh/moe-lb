@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Takeaways and Questions</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+<style>
+  details.qa { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin: 8px 0; max-width: 760px; }
+  details.qa summary { cursor: pointer; font-weight: 600; }
+  details.qa p { margin: 8px 0 2px; }
+</style>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>What it means, its limits, and likely questions</h1>
+<p class="lede">The project in a few sentences, what can and cannot be claimed, and answers to the questions an
+examiner is likely to ask.</p>
+
+<div class="prose">
+<h2>The project in four sentences</h2>
+<p>When an MoE balancer acts on load counts that are several steps old, DeepSeek's fixed-step bias update overshoots and
+oscillates, and the experts become noticeably less balanced; no choice of step size fixes this. Control theory predicts the
+effect and gives a stability bound that depends on the delay. Our delay-aware controller uses that bound, a predictor and a
+deadband, and removes most of the damage at the same model quality, on every seed, with simulated delay, real 2-node
+communication and 64 experts. A published proportional controller (ID Balancing) balances even better when its gain is tuned
+at the actual delay, which the same theory explains, and the whole effect is about three times smaller with 64 fine-grained
+experts.</p>
+
+<h2>Claims, sorted by how safe they are</h2>
+</div>
+<div id="claims"></div>
+
+<div class="prose">
+<h2>Limitations to state openly</h2>
+<ul>
+<li><b>The delay is mostly simulated.</b> The 2-node network produced at most about 1 step of natural delay; the 8 steps
+were imposed as a floor. Large real delays need bigger or slower systems than we had.</li>
+<li><b>Small scale.</b> One model size (≈80M parameters), 25M tokens per run, 3 seeds. Differences of about 0.01 MaxVio
+are within noise.</li>
+<li><b>Our controller is not the best balancer.</b> ID Balancing beats it under delay at 16 and 64 experts.</li>
+<li><b>Its step is effectively fixed.</b> With the chosen cap, the proportional part never acts; it is closer to "a
+fixed step with prediction and a deadband" than to the proportional controller the theory describes.</li>
+<li><b>Comparator rules were reconstructed</b> from the 2026 papers' descriptions and should be checked against the full
+papers before citing.</li>
+<li><b>MaxVio over the last 20% only.</b> It misses the slower early recovery under delay.</li>
+<li><b>The 64-expert effect is only partly explained.</b> About a fifth of the smaller oscillation is not accounted for by
+the one-expert model.</li>
+<li><b>Quality is measured by perplexity only</b>, at a small scale; no downstream tasks.</li>
+</ul>
+
+<h2>Questions an examiner is likely to ask</h2>
+</div>
+<details class="qa"><summary>ID Balancing beats your controller. So what is your contribution?</summary>
+<p>Three things: (1) showing and measuring that delayed telemetry breaks the standard fixed-step balancer, with a mechanism
+(overshoot of a fixed step under delay) and a stability bound that predicts it; (2) a controller that takes its gain from the
+delay and removes most of the damage; (3) a fair comparison, same tuning protocol for everyone, which shows that a small
+proportional gain is the other way to stay stable. The bound explains why both fixes work. ID Balancing's good gain had
+to be found at the actual delay: its larger gains got worse or unstable at d = 16.</p></details>
+<details class="qa"><summary>Is a 16-step delay realistic?</summary>
+<p>On our 2-node setup, no: natural staleness was about 1 step. Large delays come from many nodes, slower or congested links,
+or systems that only gather statistics periodically (our "sampled" mode, up to 15 steps). We test a range, 0, 4, 8 (real
+async with a floor), 0–15 (periodic) and 16, and the effect grows with the delay as the theory predicts.</p></details>
+<details class="qa"><summary>Couldn't you just use a smaller DeepSeek step size?</summary>
+<p>We tried: 0.0003, 0.003 and 0.01 at d = 16. Smaller steps oscillate less but can't keep up with the router (0.25 and twice
+the dropped tokens); larger steps oscillate more (0.71) or collapse (3.2). No fixed step size reaches what the delay-aware
+or proportional controllers achieve.</p></details>
+<details class="qa"><summary>How did you choose the hyper-parameters? Isn't that tuning on the test set?</summary>
+<p>All gains were chosen on seed 10, which is never reported, with the same rule for every controller (best tail MaxVio and
+perplexity at d = 16). Results are on seeds 0–2. The comparators were given their best setting under delay.</p></details>
+<details class="qa"><summary>Why is your controller's step capped, and what does that do?</summary>
+<p>The cap (0.001, the DeepSeek step) guarantees it never moves faster than the baseline, which protects against noise and
+sudden shifts. But with our gain the cap is always active, so in practice every step is ±0.001; the predictor and deadband
+decide when to step. A proportional variant without the hard cap is the obvious next step.</p></details>
+<details class="qa"><summary>Why does delay matter less at 64 experts?</summary>
+<p>Mostly because the oscillation itself is smaller. Splitting each expert's load into noise and slow swings shows the delay adds
+a swing of 0.073 at 16 experts (the limit-cycle formula predicts 0.072) but only 0.045 at 64. The lower plant gain at 64 experts
+(6.2 vs 7.6) explains part of that; the rest isn't captured by the one-expert model. Taking the maximum over 64 instead of 16
+experts dampens the effect on MaxVio only a little (1.1–1.2× in simulation). The noise level is the same at both sizes.</p></details>
+<details class="qa"><summary>What is the HPC part of the project?</summary>
+<p>Data-parallel training across two H200 nodes over RoCE with NCCL; asynchronous telemetry on a separate communication
+channel that overlaps with compute (2–4% faster steps); measuring the actual staleness and communication time; checking the
+bias stays bit-identical across GPUs; a manual gradient all-reduce because standard DDP fails when an expert receives no
+tokens; and the 64-expert sweeps as Slurm array jobs, 10 GPUs in parallel, 47 runs in a few hours instead of about 18 hours
+on one GPU.</p></details>
+<details class="qa"><summary>Does any of this change the model's quality?</summary>
+<p>No measurable difference between controllers: perplexity differences are within the spread between seeds, at 16 and at 64
+experts. The benefit is balance (and so fewer dropped tokens and less waiting on the busiest expert) at equal quality.</p></details>
+<details class="qa"><summary>What would you do next?</summary>
+<p>(1) A delay-aware controller with a truly proportional step (smaller gain, no hard cap), to combine prediction with ID
+Balancing's gentleness. (2) Real large-delay measurements on more nodes. (3) Explain the remaining part of the smaller oscillation
+at 64 experts (coupling between experts under top-8 routing). (4) More seeds and a larger model.</p></details>
+
+<div class="pager"></div>
+</main></div>
+<script>
+X.draw(() => {
+  X.table(document.getElementById("claims"), [["claim", "c"], ["evidence", "e"], ["status", "s"]], [
+    { c: "Delay makes the fixed-rate (DeepSeek) balancer clearly worse", e: "16 experts: 0.157 → 0.281 at d = 16, all 3 seeds; real async on 2 nodes: +0.039; 64 experts: +0.039", s: "<b>safe</b>", _hl: true },
+    { c: "No fixed step size fixes it", e: "0.0003 / 0.001 / 0.003 / 0.01 at d = 16: 0.25 / 0.28 / 0.71 / 3.2", s: "<b>safe</b>", _hl: true },
+    { c: "The mechanism is overshoot of a fixed step under delay", e: "stability analysis + oscillation visible in expert traces + fluctuation rises with delay", s: "<b>safe</b>", _hl: true },
+    { c: "Our controller removes most of the delay damage at equal quality", e: "16 experts: penalty +0.051 vs +0.124, every seed; 64 experts: +0.014 vs +0.039, every seed; PPL within noise", s: "<b>safe</b>", _hl: true },
+    { c: "Our controller recovers better after data shifts under delay", e: "5 / 6 events settled vs 1 / 6 (fixed)", s: "good (6 events)" },
+    { c: "The effect holds with real asynchronous communication", e: "2-node H200: fixed +0.039 vs ours +0.012; n = 3, small margins", s: "good, as confirmation" },
+    { c: "Async telemetry is worth it", e: "2–4% faster steps, bias identical across GPUs", s: "good (2 nodes only)" },
+    { c: "Ours gives better perplexity than ID Balancing", e: "142.0 vs 146.2 at d = 16; spread between seeds 2–4", s: "suggestive only" },
+    { c: "Ours is the best balancer under delay", e: "ID Balancing is better: 0.170 vs 0.201 (16 experts), 0.237 vs 0.249 (64)", s: "<b>false — don't claim</b>" },
+    { c: "The limit-cycle formula predicts the delay-induced oscillation", e: "16 experts: measured extra slow swing 0.073 vs predicted 0.072", s: "<b>safe</b> (one setting)" },
+    { c: "Delay matters less with more experts, mainly because the oscillation is smaller", e: "64 experts: MaxVio penalty ≈3× smaller; delay-added swing 0.045 vs 0.073; lower g explains part", s: "good, with caveat" }]);
+});
+</script>
+</body></html>

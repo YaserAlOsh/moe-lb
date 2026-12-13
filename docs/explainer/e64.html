@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scaling to 64 Experts</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Scaling to 64 experts</h1>
+<p class="lede">Real MoE models use 64 to several hundred experts, not 16. Does the delay problem, and the ranking of
+the controllers, survive when the experts are four times finer?</p>
+
+<div class="prose">
+<h2>Why this test, and what was changed</h2>
+<p>Two reasons. Modern MoE models (DeepSeek, Qwen) have many more, smaller experts. And the PID(I) paper (Hou &amp;
+Yurtsever) reports that the difference between sign and proportional updates grows with the number of experts and that the
+best gains fall, so 16 experts might be the least informative setting.</p>
+<p>We split every expert into four: <b>64 experts, top-8 routing, expert width 128</b> instead of 16 / top-2 / 512. This
+"fine-grained" split (as in DeepSeekMoE) keeps everything else identical: 79.6M total and 30.1M active parameters, the same
+compute per token, and even the same number of token-slots per expert per step (8,192 tokens × 8 / 64 = 1,024). Only the
+granularity changes.</p>
+<p>Because our MoE layer loops over experts in Python, 64 experts run 4× slower (423 ms vs 109 ms per step on the local
+GPU), so all 47 runs were done on the H200 cluster as Slurm array jobs, one GPU per run, 10 at a time, at about
+<span id="ms"></span> ms per step. Same protocol as before: gains screened on seed 10 (20 runs), then 3 reporting seeds
+at d = 0 and 16 (27 runs).</p>
+</div>
+
+<h2>Same picture, smaller effect</h2>
+<figure class="fig">
+  <div class="fig-title">Tail MaxVio without and with a 16-step delay: 16 experts vs 64 experts</div>
+  <div class="fig-sub">Mean of 3 seeds (faint dots are seeds). Same scale in both panels. Number = change caused by the delay.</div>
+  <div class="fig-sub" style="margin-top:6px"><b>16 experts</b></div><div id="d16"></div>
+  <div class="fig-sub" style="margin-top:14px"><b>64 experts</b></div><div id="d64"></div>
+  <figcaption>The order at d = 16 is the same in both: ID Balancing, then ours, then PID(I), then the fixed rate. Ours beats
+  the fixed rate on every seed in both (64 experts: 0.248–0.251 vs 0.270–0.287). But at 64 experts the delay costs the fixed
+  rate only +0.039 instead of +0.124, and ours +0.014 instead of +0.051. Balance is generally harder with 64 experts, even
+  without delay (≈0.23–0.27 instead of ≈0.15).</figcaption>
+</figure>
+<div id="t1"></div>
+
+<div class="prose">
+<h2>Other things that changed with 64 experts</h2>
+<ul>
+<li><b>Better model.</b> Perplexity ≈132–136 instead of ≈142–150, with the same parameters and compute. This is the
+known benefit of finer experts, and a sanity check that the setup works. Differences <i>between controllers</i> are again
+within seed noise.</li>
+<li><b>The auxiliary loss falls behind.</b> It has the worst balance of all at 64 experts (0.308), but the best
+perplexity (132.2) and the fewest drops (2.6%). A strong balancing loss would fix the balance but cost quality.</li>
+<li><b>ID Balancing also drops the fewest tokens among the bias controllers</b> (2.5% at d = 0, 4.6% at d = 16 vs
+5–6% for the others).</li>
+<li><b>PID(I) is now stable but slow.</b> Its seeds agree closely (±0.004), but it is the least balanced bias controller
+(0.27) both with and without delay: its best gain on the tuning seed (0.001) is cautious.</li>
+</ul>
+
+<h2>The best gains did not fall</h2>
+<p>We expected smaller gains to work best at 64 experts (the 2026 paper's finding) and included 0.0003 for every
+controller. Every 0.0003 setting was too slow (tail MaxVio 0.29–0.54), and ID Balancing's best gain went <i>up</i>, from
+0.001 to 0.003. A likely reason: our split keeps the load per expert as smooth as at 16 experts (same 1,024 slots), while
+in the paper more experts probably meant fewer tokens each and a noisier signal. So this is a different setup, not a
+contradiction of the paper.</p>
+</div>
+<figure class="fig">
+  <div class="fig-title">Screening at 64 experts (seed 10): every gain tried</div>
+  <div class="fig-sub">Hollow = d = 0, filled = d = 16. ✓ = chosen (best tail MaxVio and PPL at d = 16).</div>
+  <div id="tune"></div>
+</figure>
+
+<div class="prose">
+<h2>Why does delay matter less with 64 experts?</h2>
+<p>We answered this from the saved per-step loads of every expert, without new runs. Each expert's load error is split into
+<b>fast noise</b> (step-to-step sampling noise) and <b>slow swings</b> (what is left after a 10-step moving average). The
+oscillation caused by the delay shows up as extra slow swing. Fixed rate, seeds 0–2, last 20% of training:</p>
+</div>
+<div id="osc"></div>
+<div class="prose">
+<ul>
+<li><b>The noise is the same.</b> Fast noise is ≈0.08 at both sizes, as expected from the same 1,024 token-slots per expert.</li>
+<li><b>The theory predicts the oscillation at 16 experts almost exactly.</b> The limit-cycle formula from
+<a href="control.html">page 3</a>, u·g·(2d+1), with the measured plant gain, predicts that a 16-step delay adds a slow swing
+of <b>0.072</b>. The logs show <b>0.073</b>.</li>
+<li><b>At 64 experts the oscillation itself is smaller, and that is the main reason.</b> The delay adds a swing of 0.045
+instead of 0.073, about 1.6× less. Part of that is the lower plant gain (6.2 vs 7.6), which makes the formula predict
+0.059. The rest (the measured swing is 77% of the prediction) is not explained by the one-expert model. Interactions
+between 64 coupled experts under top-8 routing are a candidate, but we did not test it.</li>
+<li><b>"Max over 64 experts" plays only a small role.</b> In a simple simulation with the measured noise and swing sizes,
+moving the same oscillation from 16 to 64 experts changes the rise in MaxVio by only 1.1–1.2×, while changing the
+oscillation size changes it by about 2×. (An earlier version of this page guessed the opposite.)</li>
+<li><b>Still open:</b> that simple simulation underestimates how much MaxVio rises (+0.056 instead of the observed +0.124 at
+16 experts), probably because real experts' swings are partly synchronised or more peaked than independent waves. So the
+analysis explains the direction and most of the size of the difference, not all of it.</li>
+</ul>
+
+<div class="key"><b>What this page shows</b>
+At 64 fine-grained experts, the ranking of the controllers is unchanged and ours still beats the fixed rate on every seed,
+so the main result generalises. But the size of the effect is about three times smaller: delayed telemetry is a much
+bigger problem with 16 coarse experts than with 64 fine ones. The main reason is that the delay-driven oscillation itself is
+smaller at 64 experts (partly explained by a lower plant gain); the way MaxVio takes a maximum over more experts adds a
+little.</div>
+</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+const K = ["fixed", "pidi", "da", "idbal"];
+X.draw(() => {
+  document.getElementById("ms").textContent = DATA.e64_meta.step_ms_h200.toFixed(0);
+  const mk = (rows, S, el) => {
+    const P = (k, d) => X.pick(rows, r => r.ctrl === S[k] && r.delay === d, "tail_maxvio");
+    const data = K.map(k => ({ label: X.CTRL[k].short, color: X.CTRL[k].color, a: P(k, 0).mean, b: P(k, 16).mean, aSeeds: P(k, 0).values, bSeeds: P(k, 16).values }));
+    const aux = P("aux", 0); data.push({ label: "Aux loss (d = 0 only)", color: X.CTRL.aux.color, a: aux.mean, b: null, aSeeds: aux.values });
+    X.dumbbell(document.getElementById(el), { rows: data, labelW: 190, aLabel: "d = 0", bLabel: "d = 16",
+      x: { min: 0.1, max: 0.4, label: "tail MaxVio", ticks: [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4], fmt: v => v.toFixed(2) } });
+  };
+  mk(DATA.e16_fw, X.SPEC16, "d16"); mk(DATA.e64_main, X.SPEC64, "d64");
+  const M = DATA.e64_main, S = X.SPEC64, rows = [];
+  for (const d of [0, 16]) for (const k of ["aux", ...K]) {
+    const t = X.pick(M, r => r.ctrl === S[k] && r.delay === d, "tail_maxvio"); if (!t.n) continue;
+    rows.push({ k, d, t, ppl: X.pick(M, r => r.ctrl === S[k] && r.delay === d, "final_fw_ppl"), drop: X.pick(M, r => r.ctrl === S[k] && r.delay === d, "mean_drop"), _hl: k === "da" });
+  }
+  X.table(document.getElementById("t1"), [["64 experts", r => X.sw(r.k) + X.CTRL[r.k].name], ["delay", "d"],
+    ["tail MaxVio", r => `<b>${X.f(r.t.mean)}</b> ± ${X.f(r.t.sd)}`], ["per seed", r => r.t.values.map(v => X.f(v)).join(", ")],
+    ["FineWeb PPL", r => X.f(r.ppl.mean, 1) + " ± " + X.f(r.ppl.sd, 1)], ["drop %", r => X.f(100 * r.drop.mean, 1)]], rows);
+});
+X.draw(() => {
+  const T = DATA.e64_tune, g = (c, d) => (T.find(r => r.ctrl === c && r.delay === d) || {}).tail_maxvio;
+  const spec = [["fixed", "fixed:u=0.0003", "Fixed 0.0003"], ["fixed", "fixed:u=0.001", "Fixed 0.001 ✓"],
+    ["da", "delayaware:umax=0.0003", "Delay-aware cap 0.0003"], ["da", "delayaware:umax=0.001", "Delay-aware cap 0.001 ✓"],
+    ["pidi", "pidi:k=0.0003", "PID(I) 0.0003"], ["pidi", "pidi:k=0.001", "PID(I) 0.001 ✓"], ["pidi", "pidi:k=0.003", "PID(I) 0.003"],
+    ["idbal", "idbal:ki=0.0003,kd=0.0003", "ID Bal 0.0003"], ["idbal", "idbal:ki=0.001,kd=0.001", "ID Bal 0.001"], ["idbal", "idbal:ki=0.003,kd=0.003", "ID Bal 0.003 ✓"]];
+  X.dumbbell(document.getElementById("tune"), { labelW: 200, aLabel: "d = 0", bLabel: "d = 16",
+    rows: spec.map(([k, c, l]) => ({ label: l, color: X.CTRL[k].color, a: g(c, 0), b: g(c, 16) })),
+    x: { min: 0.15, max: 0.6, label: "tail MaxVio, seed 10", ticks: [0.2, 0.3, 0.4, 0.5, 0.6], fmt: v => v.toFixed(1) } });
+});
+X.draw(() => {
+  const O = DATA.oscillation.filter(r => r.ctrl.startsWith("fixed"));
+  X.table(document.getElementById("osc"), [["fixed rate", r => r.E + " experts"], ["plant gain g", r => X.f(r.g, 1)],
+    ["fast noise d=0 / 16", r => X.f(r.fast_d0) + " / " + X.f(r.fast_d16)], ["slow swing d=0 / 16", r => X.f(r.slow_d0) + " / " + X.f(r.slow_d16)],
+    ["swing added by delay", r => "<b>" + X.f(r.added_slow_obs) + "</b>"], ["predicted u·g·(2d+1)", r => X.f(r.added_slow_pred)],
+    ["MaxVio d=0 → 16", r => X.f(r.maxvio_d0) + " → " + X.f(r.maxvio_d16)]], O);
+});
+</script>
+</body></html>

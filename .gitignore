@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+.conda/
+# Generated outputs
+build/
+# Corpora (rebuild with scripts/prepare_data.py; see DATA.md)
+data/
+# Large per-run artifacts: publish as release assets, not in git (see results/README.md)
+**/hist.npz
+**/trace_wiki_val.npz
+**/profile_trace.json
+*.pt
+*.ckpt
+# Cluster / LaTeX by-products
+slurm_*.log
+*.aux
+*.log
+*.blg
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz

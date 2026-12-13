@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Real Delay on H200s</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Real delay on two H200 nodes</h1>
+<p class="lede">The main experiments simulate the delay. Here the delay comes from real network communication between
+two GPUs on two different machines. Does the same effect show up, and is asynchronous telemetry worth having at all?</p>
+
+<div class="prose">
+<h2>What was set up</h2>
+<p>Two nodes of the university cluster, one H200 GPU each, connected over the cluster network (RoCE, an Ethernet form of
+the InfiniBand protocol). The model is trained <b>data-parallel</b>: each GPU processes half of every batch, and the
+gradients are averaged over the network every step. Each GPU also counts how many of <i>its</i> tokens went to each
+expert. The controller needs the <i>global</i> counts, so these must also be summed over the network (an
+<b>all-reduce</b>).</p>
+<p>Three ways of doing that were compared (<code>scripts/train_ddp.py</code>):</p>
+<ul>
+<li><b>sync</b>: wait for the summed counts every step, then update the bias. Delay 0, but every step waits for the
+network.</li>
+<li><b>async</b>: start the summation in the background, on its own communication channel, and keep training; the
+controller applies each result when it has arrived. The real age of each update is logged.</li>
+<li><b>sampled</b>: refresh the global counts only every 16 steps and reuse the last snapshot in between (periodic
+telemetry). The age cycles from 0 to 15 steps.</li>
+</ul>
+<div class="warn"><b>Being precise about the async delay</b>
+On this fast network the counts arrive almost immediately: natural staleness was at most about 1 step, even when we
+queued up to 512 MB of extra dummy traffic ("ballast") in front of them. To test a meaningful delay we therefore
+(a) queued 64 MB of ballast before every counts transfer, so they really wait behind other traffic, and (b) set a
+<b>minimum age of 8 steps</b> before a result may be used. The communication is real, but the 8-step figure is a floor
+we imposed, not something the network produced on its own. Larger natural delays would come with many more nodes, slower
+links or busier networks.</div>
+<p>Same model, data and token budget as the single-GPU runs (16 experts, 25M tokens), 3 seeds per setting. The
+delay-aware controller was told the delay (d̂ = 8) where noted.</p>
+</div>
+
+<figure class="fig">
+  <div class="fig-title">Tail MaxVio under the three telemetry modes</div>
+  <div class="fig-sub">Mean of 3 seeds; faint dots are seeds. Lower is better. "sampled" has a median age of 7 and up to 15 steps.</div>
+  <div id="hw"></div>
+  <figcaption>With no delay (sync) the two controllers are tied, 0.149 vs 0.147. That's a useful control: it shows the
+  later differences are not just a better-tuned controller. With real async telemetry the fixed rate gets worse by 0.039,
+  delay-aware only by 0.012, and delay-aware is better on every seed (0.151–0.163 vs 0.185–0.189). With periodic telemetry both get worse, delay-aware less so, especially when told the
+  typical delay (d̂ = 8). Making the fixed rate slower (3e-4) is the worst option and drops twice as many tokens.</figcaption>
+</figure>
+<div id="t"></div>
+<p style="color:var(--text-3);font-size:13px" id="src"></p>
+
+<div class="prose">
+<h2>Is asynchronous telemetry worth it?</h2>
+<p>Yes, which is the reason the problem exists in the first place. Async steps took <b>62.8–64.0 ms</b> against <b>65.2–65.4 ms</b>
+for sync: about <b>2–4% faster</b>, because the training doesn't wait for the counts. On a bigger cluster, where every
+synchronisation point costs more, the saving would be larger. The counts themselves took about 490 ms to arrive behind
+the ballast traffic, so without the background channel every step would have had to wait for them.</p>
+
+<h2>Does async break anything?</h2>
+<p>A natural worry is that the two GPUs might end up with different biases if they apply updates at different times. We
+checked: the bias stayed <b>bit-identical on both GPUs</b> in every run (maximum difference 0), because both apply the
+same all-reduced result at the same step.</p>
+
+<div class="key"><b>What this page shows</b>
+The effect seen with simulated delay also appears with real asynchronous communication between two nodes: the fixed rate
+becomes less balanced, the delay-aware controller much less so, at the same model quality (PPL 143.7–148.4, within seed
+noise). Async telemetry is faster and safe. The margins are small (n = 3, about 0.03), so this is best presented as
+<b>confirming</b> the simulation in a real distributed setting, not as a separate discovery.</div>
+</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+X.draw(() => {
+  // per-seed rows if results/h200_2node was available when data.js was built, else the 3-seed means
+  let G;
+  if (DATA.h200) {
+    const key = r => [r.ctrl, r.telemetry, r.d_hat].join("|"), m = {};
+    DATA.h200.forEach(r => (m[key(r)] = m[key(r)] || []).push(r));
+    G = Object.values(m).map(rs => ({ ctrl: rs[0].ctrl, telemetry: rs[0].telemetry, d_hat: rs[0].d_hat, n: rs.length,
+      tail_maxvio: X.mean(rs.map(r => r.tail_maxvio)), seeds: rs.map(r => r.tail_maxvio), fw_ppl: X.mean(rs.map(r => r.final_fw_ppl)),
+      drop_pct: 100 * X.mean(rs.map(r => r.mean_drop)), stale_med: X.mean(rs.map(r => r.staleness_median)),
+      stale_p95: X.mean(rs.map(r => r.staleness_p95)), step_ms: X.mean(rs.map(r => r.step_ms)) }));
+  } else G = DATA.h200_means;
+  const get = (c, t, dh) => G.find(r => r.ctrl === c && r.telemetry === t && (dh == null || r.d_hat === dh));
+  const pos = { sync: 0, async: 1, sampled: 2 };
+  const ser = (name, k, pts) => ({ name, color: X.CTRL[k].color, markers: true, pts: pts.filter(p => p[1]).map(([t, r]) => [pos[t], r.tail_maxvio]),
+    dots: pts.filter(p => p[1] && p[1].seeds).map(([t, r]) => [pos[t], r.seeds]) });
+  X.line(document.getElementById("hw"), { height: 320, series: [
+      ser("Fixed 1e-3", "fixed", [["sync", get("fixed:u=0.001", "sync")], ["async", get("fixed:u=0.001", "async")], ["sampled", get("fixed:u=0.001", "sampled")]]),
+      ser("Delay-aware", "da", [["sync", get("delayaware:umax=0.001", "sync")], ["async", get("delayaware:umax=0.001", "async", 8)], ["sampled", get("delayaware:umax=0.001", "sampled", 8)]]),
+      ser("Fixed 3e-4", "fixed3", [["sampled", get("fixed:u=0.0003", "sampled")]])],
+    x: { min: -0.3, max: 2.3, label: "telemetry mode", ticks: [0, 1, 2], fmt: v => ["sync (age 0)", "async (age 8)", "sampled (age 0–15)"][v],
+      tipFmt: v => ["sync", "async", "sampled"][v] },
+    y: { min: 0.1, max: 0.3, label: "tail MaxVio", ticks: [0.1, 0.15, 0.2, 0.25, 0.3], fmt: v => v.toFixed(2) }, labelRoom: 100 });
+  const name = r => (r.ctrl.startsWith("delay") ? X.sw("da") + "Delay-aware" + (r.d_hat ? `, d̂ = ${r.d_hat}` : ", d̂ = 0") :
+    r.ctrl === "fixed:u=0.001" ? X.sw("fixed") + "Fixed 1e-3" : X.sw("fixed3") + "Fixed 3e-4");
+  const order = ["sync", "async", "sampled"];
+  const rows = [...G].sort((a, b) => order.indexOf(a.telemetry) - order.indexOf(b.telemetry) || a.ctrl.localeCompare(b.ctrl) || a.d_hat - b.d_hat)
+    .map(r => Object.assign({ _hl: r.ctrl.startsWith("delay") }, r));
+  X.table(document.getElementById("t"), [["telemetry", "telemetry"], ["controller", name], ["tail MaxVio", r => "<b>" + X.f(r.tail_maxvio) + "</b>"],
+    ["FineWeb PPL", r => X.f(r.fw_ppl, 1)], ["drop %", r => X.f(r.drop_pct, 1)], ["age median / p95", r => `${X.f(r.stale_med, 0)} / ${X.f(r.stale_p95, 0)}`],
+    ["ms / step", r => X.f(r.step_ms, 1)]], rows);
+  document.getElementById("src").textContent = "Source: " + DATA.h200_source + ".";
+});
+</script>
+</body></html>

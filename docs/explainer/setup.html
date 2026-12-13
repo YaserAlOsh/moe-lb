@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Experimental Setup</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>How the experiments were run</h1>
+<p class="lede">The model, the data, how delay was created, how the settings were chosen fairly, what was measured,
+and on which hardware.</p>
+
+<div class="prose">
+<h2>The model</h2>
+<p>A small GPT-style language model with MoE layers, written from scratch in PyTorch (<code>moe_lb/model.py</code>):</p>
+<ul>
+<li>6 layers, hidden width 384, 6 attention heads, context of 256 tokens.</li>
+<li>Every layer's feed-forward part is an MoE layer: <b>16 experts, top-2 routing, expert width 512</b>.</li>
+<li><b>79.5M parameters in total, 30.0M active per token.</b> The course sheet asks for 30–100M.</li>
+<li>Sigmoid router scores, bias used for selection only (the DeepSeek-V3 style), vocabulary of 50,304 (GPT-2 tokenizer).</li>
+</ul>
+<p>For the 64-expert experiment the experts are split more finely: <b>64 experts, top-8, expert width 128</b>. That keeps
+the total (79.6M) and active (30.1M) parameters, and even the number of token-slots per expert per step, identical. Only
+the number of experts changes.</p>
+
+<h2>Data and training</h2>
+<ul>
+<li><b>Training data:</b> FineWeb-Edu (a filtered, educational subset of web text; the <code>sample-10BT</code> version),
+tokenised with GPT-2's tokenizer.</li>
+<li><b>Evaluation:</b> held-out FineWeb-Edu text, and WikiText-103 (Wikipedia articles), a different style of text.
+Quality is reported as <b>perplexity</b> (PPL): roughly, how many tokens the model is "choosing between" on average. Lower
+is better. Our PPL is per GPT-2 token, so it can't be compared with word-level numbers in papers.</li>
+<li><b>Equal budget:</b> every run sees exactly <b>25M tokens</b> (3,051 steps of 32 sequences × 256 tokens). AdamW,
+learning rate 0.001 with 100 warm-up steps and cosine decay, bf16 mixed precision.</li>
+<li><b>Paired comparison:</b> for a given seed, every controller sees the exact same sequence of training batches and
+starts from the same initial weights. Differences between controllers are therefore not due to luck in the data order.</li>
+<li><b>Distribution shift:</b> some runs switch the training data mid-run (FineWeb-Edu for 40% of steps, then WikiText for
+30%, then back). The router suddenly sees a different kind of text, the balance is disturbed, and we measure how fast each
+controller recovers.</li>
+</ul>
+
+<h2 id="delay">How delay was created</h2>
+<p>We use three ways, from most controlled to most realistic:</p>
+<ol class="plain">
+<li><b>Simulated delay (single GPU, the main experiments).</b> The training loop keeps the measured loads in a queue and
+hands the controller the loads from <i>d</i> steps ago. Delays of 0, 4 and 16 steps. Everything else is identical, so any
+difference is caused by the delay alone.</li>
+<li><b>Real asynchronous communication (2 nodes × 1 H200).</b> Each GPU counts its own tokens; the global counts are
+summed over the network in the background (a non-blocking all-reduce on a separate channel), and the controller uses each
+result once it has arrived. We measure the actual age of every update. See <a href="hardware.html">page 7</a>.</li>
+<li><b>Periodic telemetry ("sampled", 2 nodes).</b> The global counts are refreshed only every 16 steps, and the controller
+reuses the last snapshot in between, as systems that only collect statistics occasionally do. The age cycles from 0 to
+15 steps.</li>
+</ol>
+
+<h2 id="tuning">Choosing settings fairly: tuning seed vs reporting seeds</h2>
+<p>Every controller has a knob (step size or gain). Tuning that knob on the same runs you report would make the results
+look better than they are, and would favour whichever method got the most tuning. So:</p>
+<ul>
+<li>All knobs were chosen on <b>seed 10</b> only, a seed never used for reporting.</li>
+<li>The same rule was used for every controller: the setting with the best tail MaxVio <i>and</i> PPL at d = 16. If the two
+disagreed, MaxVio won as long as PPL was within about 1.</li>
+<li>Results are then reported as the mean of <b>seeds 0, 1 and 2</b>, with each seed shown individually in the charts.</li>
+</ul>
+<p>A <b>seed</b> fixes all the randomness of a run: the initial weights and the order of the training batches. Running
+three seeds shows how much of a difference is real and how much is luck. With only three, a difference must be consistent
+across all three seeds before we trust it.</p>
+
+<h2>What was measured</h2>
+</div>
+<div id="metrics"></div>
+
+<div class="prose">
+<h2>Hardware and HPC side</h2>
+<ul>
+<li><b>Local PC: NVIDIA RTX 5070 Ti.</b> All 16-expert single-GPU experiments, about 5.5 minutes per run (≈ 105 ms per step).</li>
+<li><b>University cluster: NVIDIA H200 nodes</b> (8 GPUs per node, Slurm scheduler). Used for (a) the 2-node experiments,
+with one GPU on each of two nodes so that communication crosses the network (RoCE, via NCCL) instead of staying inside one
+machine, and (b) the 64-expert sweeps as <b>Slurm array jobs</b>: one run per GPU, up to 10 at the same time.</li>
+<li><b>Data-parallel training across nodes</b> uses <code>torchrun</code>; gradients are averaged with a manual all-reduce
+(standard DDP fails when an expert gets no tokens and therefore has no gradient). The bias is updated identically on both
+GPUs, and we check that it stays bit-identical across GPUs.</li>
+</ul>
+</div>
+<figure class="fig">
+  <div class="fig-title">Cost of finer experts on the local GPU</div>
+  <div class="fig-sub">Measured with <code>scripts/throughput.py</code> on the RTX 5070 Ti, batch 32 × 256.</div>
+  <div id="thr"></div>
+  <figcaption>64 experts with top-8 has the same parameters and the same arithmetic as 16 experts with top-2, but is
+  about 4× slower, because our MoE layer loops over the experts in Python and launches many small matrix products. On the
+  H200 the same configuration ran at about <span id="h200ms"></span> ms per step.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>All runs at a glance</h2>
+</div>
+<div id="inv"></div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+X.draw(() => {
+  X.table(document.getElementById("metrics"), [["metric", "m"], ["what it means", "w"]], [
+    { m: "MaxVio", w: "load of the busiest expert relative to fair share, minus 1. Averaged over the 6 layers." },
+    { m: "<b>tail MaxVio</b>", w: "MaxVio averaged over the last 20% of training: the main balance metric. Lower is better.", _hl: true },
+    { m: "drop %", w: "share of token-slots above capacity 1.25 × fair share, i.e. tokens a real system would drop (measured only)" },
+    { m: "PPL (FineWeb / Wiki)", w: "final perplexity on held-out FineWeb-Edu and WikiText-103 text. Lower is better" },
+    { m: "settle time", w: "after a data shift: steps until MaxVio (10-step average) stays below 0.25; 'never' if it doesn't within the segment" },
+    { m: "staleness", w: "real age of the load information when used (2-node runs): median, 95th percentile, max" },
+    { m: "step time, tokens/s", w: "speed; on the 2-node runs also the communication time of the counts" }]);
+  X.table(document.getElementById("thr"), [["configuration", "cfg"], ["total params", r => r.total + "M"], ["active params", r => r.active + "M"], ["ms per step", r => r.ms.toFixed(0)], ["relative", r => (r.ms / 108.8).toFixed(1) + "×"]], DATA.throughput);
+  document.getElementById("h200ms").textContent = DATA.e64_meta.step_ms_h200.toFixed(0);
+  const n = (rows, p) => rows.filter(p).length;
+  X.table(document.getElementById("inv"), [["experiment", "e"], ["where", "w"], ["runs", "n"], ["page", "p"]], [
+    { e: "16 experts, FineWeb, d = 0 / 4 / 16 (all controllers + ablations), seeds 0–2", w: "RTX 5070 Ti", n: DATA.e16_fw.length, p: '<a href="results.html">6</a>, <a href="comparison.html">8</a>' },
+    { e: "16 experts, data shift, d = 0 / 16, seeds 0–2", w: "RTX 5070 Ti", n: DATA.e16_shift.length, p: '<a href="results.html#shift">6</a>' },
+    { e: "16 experts, tuning (seed 10)", w: "RTX 5070 Ti", n: DATA.e16_tune.length, p: '<a href="comparison.html#tuning">8</a>' },
+    { e: "2 nodes × 1 H200, sync / async / sampled, seeds 0–2", w: "H200 cluster", n: 24, p: '<a href="hardware.html">7</a>' },
+    { e: "64 experts, tuning (seed 10)", w: "H200 cluster", n: DATA.e64_tune.length, p: '<a href="e64.html">9</a>' },
+    { e: "64 experts, d = 0 / 16, seeds 0–2", w: "H200 cluster", n: DATA.e64_main.length, p: '<a href="e64.html">9</a>' }]);
+});
+</script>
+</body></html>

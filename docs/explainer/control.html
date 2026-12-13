@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Feedback, Delay, Stability</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Feedback, delay and stability</h1>
+<p class="lede">The bias update is a feedback controller. This page explains, with as little maths as possible, why
+feedback that arrives late makes a controller overshoot and oscillate, and what can be done about it.
+Everything later in the project rests on these ideas.</p>
+
+<div class="prose">
+<h2>The shower problem</h2>
+<p>You step into a shower that is too cold and turn the knob towards hot. Nothing happens for a few seconds, because the
+hot water has to travel through the pipe. Impatient, you turn it further. Then the hot water arrives all at once: far
+too hot. You turn it back hard, and a few seconds later it is freezing. You end up swinging between too hot and
+too cold.</p>
+<p>That is the whole problem of this project. You were acting on <b>old information</b> (the temperature of water that
+left the boiler seconds ago), and you kept correcting for an error you had <b>already corrected</b>, because the effect
+of your earlier turns hadn't arrived yet. Two things fix it: turn the knob more gently, or remember how much you have
+already turned it and wait for that to arrive. Our controller does both.</p>
+
+<h2>The balancing loop as a control system</h2>
+<p>Control engineering describes such a situation with a few standard words:</p>
+<ul>
+<li>The <b>plant</b> is the thing being controlled: here, the router. Its <b>output</b> is the load error
+<i>r<sub>i</sub></i> of each expert (see <a href="moe.html">page 2</a>), and the <b>target</b> is
+<i>r<sub>i</sub></i> = 0.</li>
+<li>The <b>actuator</b> is what the controller can change: the expert bias <i>b<sub>i</sub></i>.</li>
+<li>The <b>plant gain</b> <i>g</i> is how strongly the output reacts to the actuator: if an expert's bias goes up by
+0.01, its load rises by about <i>g</i> × 0.01. We measure <i>g</i> during training: it is about <b>18 at the very
+start, then 6–10 (median ≈ 7.5)</b> for the rest of training.</li>
+<li>The <b>sensor</b> reports the loads to the controller. With a <b>delay</b> of <i>d</i> steps, the controller at
+step <i>t</i> sees the loads of step <i>t − d</i>.</li>
+<li>The <b>controller</b> is the rule that turns the measured error into a bias change.</li>
+</ul>
+</div>
+<div class="eq">plant:       r(t)   ≈ r*(t) + g · b(t)     r* = the router's own imbalance (drifts during training)
+sensor:      y(t)   = r(t − d)                the controller only sees old loads
+controller:  b(t+1) = b(t) + Δb(t),   Δb computed from y(t)</div>
+<div class="prose">
+<p>Because the bias keeps adding up the corrections, this is called an <b>integral controller</b>: the bias is the
+running sum of all past corrections. Integral control removes a constant error completely in the long run, which is why
+it is the natural choice here. (A <b>PID</b> controller adds two more terms: a <b>proportional</b> term that reacts to
+the current error and a <b>derivative</b> term that reacts to how fast the error is changing. Two of the published
+controllers we compare against are built from these pieces; see <a href="controllers.html">page 4</a>.)</p>
+
+<h2>Two kinds of step: fixed-size and proportional</h2>
+<p><b>Fixed-size (sign) step</b>, used by DeepSeek: Δb = −u · sign(y). Every step the bias moves by exactly
+<i>u</i> (= 0.001), down if the expert looks overloaded, up if underloaded. The size of the error is ignored.</p>
+<p><b>Proportional step</b>: Δb = −k · y. A big error gives a big step, a small error a small step. Near the target
+the steps shrink towards zero.</p>
+<p>The difference matters a lot once there is delay.</p>
+
+<h3>Why a fixed-size step oscillates under delay</h3>
+<p>A fixed-size step can never stop: even at the target it keeps moving by ±<i>u</i>. With no delay it just jitters
+around the target by one step. With a delay of <i>d</i> steps, it keeps pushing in the same direction for <i>d</i>
+extra steps after crossing the target (it doesn't know yet), then the same on the way back. This creates a permanent
+oscillation, a <b>limit cycle</b>, whose size grows with the delay. For the simple one-expert model the swing is
+exactly:</p>
+</div>
+<div class="eq">peak-to-peak swing of r  =  u · g · (2d + 1)
+
+  u = 0.001, g ≈ 7.5:   d = 0 → 0.0075     d = 4 → 0.07     d = 16 → 0.25  (about ±0.12)</div>
+<div class="prose">
+<p>This formula is not just a sketch: in the real 16-expert runs, a 16-step delay adds a slow swing to each expert's
+load of 0.073 (standard deviation), and the formula with the measured g predicts 0.072
+(<a href="e64.html">analysis on page 9</a>). A swing of ±0.12 is on top of whatever imbalance the noise already causes,
+and it lands directly in MaxVio. Making
+<i>u</i> smaller shrinks the swing but also makes the controller too slow to follow the router as it changes during
+training. That is exactly what we see with <i>u</i> = 3e-4 (<a href="results.html">page 6</a>).</p>
+
+<h3>Why a proportional step can be stable, and the stability bound</h3>
+<p>A proportional step shrinks as the error shrinks, so it can settle. But only if it is gentle enough: with too much
+gain, it overshoots further each time and blows up. The product <i>K</i> = <i>k</i> · <i>g</i> (the <b>loop gain</b>)
+decides this. For the delayed integral loop there is an exact bound: the loop is stable only if</p>
+</div>
+<div class="eq">0  <  K  <  K_max(d)  =  2 · sin( π / (2 · (2d + 1)) )
+
+  d = 0: 2      d = 1: 1      d = 4: 0.35      d = 8: 0.18      d = 16: 0.095      d = 32: 0.048</div>
+<figure class="fig">
+  <div class="fig-title">Largest stable loop gain K for each delay</div>
+  <div class="fig-sub">Below the curve the proportional loop settles; above it the loop oscillates with growing amplitude.
+    Roughly: the allowed gain falls like 1/d. Dashed: the loop gains of the two published controllers at 16 experts.</div>
+  <div id="kmax"></div>
+  <figcaption>With the measured plant gain g ≈ 7.5, ID Balancing's ki = 0.001 gives K ≈ 0.0075 and PID(I)'s k = 0.003
+  gives K ≈ 0.022: both below the bound even at d = 16 (0.095). The bound is for a single, noise-free expert, so real
+  margins are smaller. PID(I) at 0.003 was indeed erratic at d = 16 on some seeds.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>The three tricks our delay-aware controller uses</h2>
+<p><b>1. Prediction (a Smith predictor).</b> Named after O. J. M. Smith (1957). The controller remembers the bias
+changes it made in the last <i>d</i> steps, whose effect is not yet visible in the delayed measurement, and adds their
+predicted effect: <code>r̂ = y + ĝ · (sum of the last d bias changes)</code>. If the estimate ĝ is right, this cancels
+the delay. In the shower: "I already turned it a quarter turn; that hot water is on its way."</p>
+<p><b>2. Gain from the delay (gain scheduling).</b> The step size is not hand-tuned. It is set to a fraction η of
+the stability bound: <code>K = η · K_max</code> and <code>k = K / ĝ</code>, with ĝ re-measured every 20 steps. With the
+predictor on, the effective bound is 2; without it, it is K<sub>max</sub>(d̂) for the assumed delay d̂. So a longer delay
+automatically means gentler steps.</p>
+<p><b>3. Safety limits (step bound and deadband).</b> Each step is capped at <i>u</i><sub>max</sub> = 0.001, the same
+size as DeepSeek's step, so the controller can never move faster than the baseline. And a <b>deadband with hysteresis</b>
+stops an expert from being adjusted at all while its error is small: it starts moving when |r̂| > 0.08 and stops when
+|r̂| < 0.04. The measurement is noisy (each expert sees about 1,000 token-slots per step), and this keeps the controller
+from chasing noise.</p>
+<div class="warn"><b>An important side-effect of the step cap</b>
+With η = 0.5 and the predictor on, k = 1/ĝ ≈ 0.13, so the uncapped step would be 0.13 × r̂. The cap of 0.001 kicks in
+as soon as |r̂| > 0.008, and the deadband means r̂ is always larger than 0.04 when the controller moves. So
+<b>in practice every step is exactly ±0.001, the same as DeepSeek's</b>. What differs is <i>when</i> it steps (the
+predictor and deadband) rather than how far. This is the main reason ID Balancing, a truly proportional rule, ends up
+balancing better under delay (<a href="comparison.html">page 8</a>).</div>
+
+<h2>Try it: one expert, one controller, a delay</h2>
+<p>A simulation of the one-expert loop above. The expert starts 50% overloaded, the router drifts during
+training and has a sudden shift at step 200 (like switching dataset), and the measurement is noisy (±0.03). The
+three lines use the same noise. Move the delay slider and watch the fixed-step rule start to oscillate.</p>
+</div>
+<figure class="fig">
+  <div class="controls">
+    <label>delay d <input id="sd" type="range" min="0" max="32" step="1" value="16"><output id="sdo"></output></label>
+    <label>fixed step u <input id="su" type="range" min="-4" max="-2" step="0.25" value="-3"><output id="suo"></output></label>
+    <label>proportional gain k <input id="sk" type="range" min="-4" max="-1.5" step="0.25" value="-2.25"><output id="sko"></output></label>
+  </div>
+  <div id="sim"></div>
+  <div id="simtbl"></div>
+  <figcaption>Plant gain g = 7.5. The proportional line starts at k ≈ 0.0056 (K ≈ 0.042, below the d = 16 bound). Delay-aware uses the settings from our experiments (η = 0.5, step cap 0.001, deadband
+  0.08/0.04, assumed delay = true delay). Try d = 0 (all three behave alike), d = 16 (the fixed step swings), and a large
+  proportional gain such as k = 0.03 (K ≈ 0.24, above the d = 16 bound of 0.095: it becomes unstable).</figcaption>
+</figure>
+
+<h2>The same thing in the real training runs</h2>
+<figure class="fig">
+  <div class="fig-title">Load error of one expert during real training (layer <span id="lyr"></span>, expert <span id="exp"></span>, steps 2,000–2,300)</div>
+  <div class="fig-sub">16 experts, seed 0. r = +0.2 means 20% overloaded. The expert shown is the one whose bias swings
+    the most under the fixed rate at d = 16 (chosen to show the oscillation clearly, so it is an extreme case).</div>
+  <div id="real"></div>
+  <figcaption>Without delay, the fixed rule keeps this expert within about ±0.15 (standard deviation 0.05). With a
+  16-step delay the same rule swings it between −0.25 and +0.31 (standard deviation 0.11), in slow waves. The delay-aware
+  controller at d = 16 reduces the swing (standard deviation 0.08). Real training has 96 such loops (16 experts × 6
+  layers) plus sampling noise, so the waves are less regular than in the one-expert simulation.</figcaption>
+  <div id="fluct" style="margin-top:14px"></div>
+  <figcaption>The table is the fairer summary: it averages over <b>all 96 expert loops</b> in the last 20% of training.
+  Imbalance has two parts: how much each expert's load <b>fluctuates</b> from step to step, and a <b>lasting offset</b>
+  (an expert that stays a bit over- or underloaded). Delay mainly adds fluctuation (0.079 → 0.107 for the fixed rate).
+  ID Balancing has the smallest fluctuation under delay but the largest lasting offset, because its steps are about
+  ten times smaller, so it corrects slowly. For some individual experts (including the one in the chart above) it is
+  worse than the fixed rate, while on average it is better.</figcaption>
+</figure>
+
+<div class="pager"></div>
+</main></div>
+<script>
+// ---- stability bound chart (log scale) ----
+X.draw(() => {
+  const L = Math.log10, pts = []; for (let d = 0; d <= 32; d++) pts.push([d, L(2 * Math.sin(Math.PI / (2 * (2 * d + 1))))]);
+  X.line(document.getElementById("kmax"), { height: 280, series: [{ name: "K_max(d)", color: "--c-da", pts }],
+    x: { min: 0, max: 32, label: "delay d (steps)", ticks: [0, 4, 8, 16, 24, 32] },
+    y: { min: L(0.005), max: L(3), label: "largest stable loop gain K (log scale)", ticks: [0.01, 0.03, 0.1, 0.3, 1, 3].map(L),
+      fmt: v => +(10 ** v).toPrecision(1), tipFmt: v => (10 ** v).toFixed(3) },
+    hlines: [{ y: L(0.022), label: "PID(I), k = 0.003: K ≈ 0.022" }, { y: L(0.0075), label: "ID Balancing, ki = 0.001: K ≈ 0.0075" }], labelRoom: 70 });
+});
+
+// ---- one-expert simulation ----
+function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+function gauss(r) { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) / Math.sqrt(0.5); }
+function simulate(d, u, k) {
+  const N = 420, g = 7.5, R = rng(7), noise = [], rstar = [];
+  let drift = 0.5;
+  for (let t = 0; t < N; t++) { drift += 0.004 * gauss(R); if (t === 200) drift -= 0.45; rstar.push(drift); noise.push(0.03 * gauss(R)); }
+  function run(rule) {
+    let b = 0; const r = [], hist = []; let active = false;
+    for (let t = 0; t < N; t++) {
+      r.push(rstar[t] + g * b + noise[t]);
+      const y = t - d >= 0 ? r[t - d] : 0;
+      let db;
+      if (rule === "sign") db = -u * Math.sign(y);
+      else if (rule === "lin") db = -k * y;
+      else {
+        const pend = hist.slice(-d).reduce((s, x) => s + x, 0), rh = y + (d > 0 ? g * pend : 0);
+        active = Math.abs(rh) > (active ? 0.04 : 0.08);
+        const kk = 0.5 * 2 / g; db = active ? -Math.max(-0.001, Math.min(0.001, kk * rh)) : 0;
+      }
+      hist.push(db); b += db;
+    }
+    return r;
+  }
+  return { sign: run("sign"), lin: run("lin"), da: run("da") };
+}
+const sd = document.getElementById("sd"), su = document.getElementById("su"), sk = document.getElementById("sk");
+function drawSim() {
+  const d = +sd.value, u = 10 ** +su.value, k = 10 ** +sk.value;
+  document.getElementById("sdo").textContent = d; document.getElementById("suo").textContent = u.toPrecision(2);
+  document.getElementById("sko").textContent = k.toPrecision(2);
+  const s = simulate(d, u, k), P = a => a.map((v, i) => [i, Math.max(-1.2, Math.min(1.2, v))]);
+  X.line(document.getElementById("sim"), { height: 300, series: [
+      { name: "Fixed step (DeepSeek)", color: "--c-fixed", pts: P(s.sign) },
+      { name: "Proportional", color: "--c-idbal", pts: P(s.lin) },
+      { name: "Delay-aware", color: "--c-da", pts: P(s.da) }],
+    x: { min: 0, max: 419, label: "training step", ticks: [0, 100, 200, 300, 400] },
+    y: { min: -0.6, max: 0.8, label: "load error r of the expert", ticks: [-0.6, -0.3, 0, 0.3, 0.6], fmt: v => v.toFixed(1) },
+    bands: [{ x0: 200, x1: 202, label: "shift" }], labelRoom: 150 });
+  const tail = a => a.slice(300).reduce((m, v) => m + Math.abs(v), 0) / 120;
+  const Kb = 2 * Math.sin(Math.PI / (2 * (2 * d + 1))), K = k * 7.5;
+  X.table(document.getElementById("simtbl"), [["rule", "n"], ["average |r|, steps 300–420", r => X.f(r.v, 3)]], [
+    { n: X.sw("fixed") + "Fixed step", v: tail(s.sign) }, { n: X.sw("idbal") + `Proportional (K = ${K.toFixed(3)}, bound ${Kb.toFixed(3)}${K >= Kb ? ": UNSTABLE" : ""})`, v: tail(s.lin) },
+    { n: X.sw("da") + "Delay-aware", v: tail(s.da) }]);
+}
+[sd, su, sk].forEach(e => e.addEventListener("input", drawSim));
+X.draw(drawSim);
+
+// ---- real expert traces ----
+X.draw(() => {
+  const E = DATA.expert_trace; document.getElementById("lyr").textContent = E.layer; document.getElementById("exp").textContent = E.expert;
+  const P = a => a.map((v, i) => [E.start + i, v]);
+  X.line(document.getElementById("real"), { height: 300, series: [
+      { name: "Fixed, no delay", color: "--c-fixed3", pts: P(E.series.fixed_d0.load), width: 1.5 },
+      { name: "Fixed, d = 16", color: "--c-fixed", pts: P(E.series.fixed_d16.load), width: 1.5 },
+      { name: "Delay-aware, d = 16", color: "--c-da", pts: P(E.series.da_d16.load), width: 1.5 }],
+    x: { min: 2000, max: 2299, label: "training step", ticks: [2000, 2100, 2200, 2300] },
+    y: { min: -0.5, max: 0.5, label: "load error r", ticks: [-0.4, -0.2, 0, 0.2, 0.4], fmt: v => v.toFixed(1) }, labelRoom: 150 });
+  const F = DATA.fluct;
+  X.table(document.getElementById("fluct"), [["run (16 experts, seed 0)", "n"], ["fluctuation (sd)", r => X.f(r.sd)],
+      ["lasting offset", r => X.f(r.offset)], ["tail MaxVio", r => X.f(r.maxvio)]], [
+    Object.assign({ n: X.sw("fixed3") + "Fixed, no delay" }, F.fixed_d0), Object.assign({ n: X.sw("fixed") + "Fixed, d = 16" }, F.fixed_d16),
+    Object.assign({ n: X.sw("da") + "Delay-aware, d = 16" }, F.da_d16), Object.assign({ n: X.sw("idbal") + "ID Balancing, d = 16" }, F.idbal_d16)]);
+});
+</script>
+</body></html>

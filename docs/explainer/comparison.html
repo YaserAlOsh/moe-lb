@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Against 2026 Controllers</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js"></script><script src="site.js"></script>
+</head>
+<body><div class="layout"><nav class="side"></nav><main>
+
+<h1>Against the 2026 controllers</h1>
+<p class="lede">Two controllers published in 2026 also treat expert balancing as a control problem: PID(I) and ID
+Balancing. We tuned them with exactly the same protocol as ours and ran them in the same conditions. One of them
+balances better than ours under delay. This page shows that result and explains it.</p>
+
+<h2>Balance under a 16-step delay, seed by seed</h2>
+<figure class="fig">
+  <div class="fig-title">Tail MaxVio at d = 16, 16 experts</div>
+  <div class="fig-sub">Each dot is one seed (0, 1, 2); the black tick is the mean. Lower is better.</div>
+  <div id="s16"></div>
+  <figcaption>ID Balancing is the best on every seed (0.16–0.18), ours second (0.20–0.21), and both are clearly better than
+  the fixed rate. PID(I) is erratic: one seed is excellent (0.15), another the worst of all (0.38).</figcaption>
+</figure>
+
+<figure class="fig">
+  <div class="fig-title">All four as the delay grows</div>
+  <div class="fig-sub">Mean of 3 seeds; faint dots are seeds.</div>
+  <div id="vd"></div>
+</figure>
+<div id="t1"></div>
+
+<div class="prose">
+<h2>Why ID Balancing wins on balance</h2>
+<p>The explanation comes straight from <a href="control.html">page 3</a>:</p>
+<ul>
+<li><b>Its step is proportional and small.</b> With ki = 0.001 and plant gain g ≈ 7.5, its loop gain is K ≈ 0.0075,
+far below the stability bound at d = 16 (0.095). A proportional step shrinks as the error shrinks, so it does not keep
+pushing after the target has been reached.</li>
+<li><b>Our step is effectively fixed.</b> Our controller's proportional gain is so high that its 0.001 cap is always
+active: every move is a full ±0.001, like DeepSeek's. The predictor and deadband decide <i>when</i> it moves, which
+removes most of the damage, but it still moves in full steps, so some of the overshoot remains.</li>
+<li>The fluctuation split on page 3 shows the same thing: under delay ID Balancing has the smallest step-to-step
+fluctuation of the experts' load (0.084 vs 0.088 ours vs 0.107 fixed), at the cost of a slightly larger lasting
+offset, because its small steps correct slowly.</li>
+</ul>
+
+<h2>Where ours still has an edge (and how strong it is)</h2>
+<ul>
+<li><b>It gets its gain from the delay; ID Balancing has to be tuned for it.</b> See the tuning chart below: ID Balancing's
+larger gains, 0.003 and 0.006, balance as well or better than 0.001 without delay (0.154 and 0.148 vs 0.162), but at
+d = 16 the first gets clearly worse (0.21) and the second becomes unstable (1.82). We picked
+0.001 <i>because</i> we screened it at d = 16. Without knowing the delay in advance, a user of ID Balancing could easily
+pick a gain that fails. Our controller only needs the delay estimate d̂.</li>
+<li><b>Perplexity.</b> At d = 16 ours ends at 142.0 vs 146.2 for ID Balancing (Wiki after the data shift: 301 vs 318).
+With a seed-to-seed spread of 2–4 points, this is suggestive, not proven.</li>
+<li><b>Drop rate</b> is about the same (7.7% ours, 7.3% ID Balancing at d = 16).</li>
+</ul>
+
+<h2>PID(I): good on average without delay, fragile with it</h2>
+<p>PID(I) at k = 0.003 is the best balanced controller without delay (0.148) and drops the fewest tokens of the bias controllers (3.4%). At
+d = 16 its seeds spread from 0.15 to 0.38. Its loop gain (K ≈ 0.022) is inside the single-expert bound, but within a factor
+of about four, and the real system has noise, 96 coupled loops and a plant gain that is much larger early in training
+(≈18), so it is closer to the edge than the simple formula suggests. On the tuning seed it looked fine; on reporting
+seeds it was not. A cautionary example of tuning on one seed.</p>
+</div>
+
+<h2 id="tuning">How the gains were chosen (tuning seed 10)</h2>
+<figure class="fig">
+  <div class="fig-title">Screening on seed 10: every gain tried, without delay and with d = 16</div>
+  <div class="fig-sub">Hollow = d = 0, filled = d = 16. The chosen setting per controller is marked ✓. Values above 0.6
+    are drawn at the edge.</div>
+  <div id="tune"></div>
+  <figcaption>Rule for every controller: best tail MaxVio and perplexity at d = 16. The larger ID Balancing gains show the
+  delay limit directly: fine without delay, worse or unstable with it.</figcaption>
+</figure>
+
+<h2>After a sudden data shift</h2>
+<div id="t2"></div>
+<div class="prose">
+<p>With a 16-step delay, ID Balancing also recovers best from the data shifts (6 of 6 events below the 0.25 threshold,
+ours 5 of 6, PID(I) 5 of 6, fixed 1 of 6).</p>
+
+<div class="key"><b>How to present this</b>
+Not "our controller beats all others", but: <i>delayed telemetry breaks the fixed-size bias update; two kinds of fix work,
+delay compensation (ours) and a small proportional gain (ID Balancing); the proportional rule balances best when its gain is
+tuned at the actual delay, while ours sets its gain from the delay estimate and keeps quality at least as good.</i>
+The stability analysis explains both. A natural next step, not done here, is a delay-aware controller whose step stays
+proportional (smaller gain, no hard cap), combining the two.</div>
+</div>
+
+<div class="pager"></div>
+</main></div>
+<script>
+const D = DATA.e16_fw, S = X.SPEC16, K4 = ["fixed", "pidi", "da", "idbal"];
+const P = (spec, d, fld = "tail_maxvio") => X.pick(D, r => r.ctrl === spec && r.delay === d, fld);
+X.draw(() => {
+  X.strip(document.getElementById("s16"), { rows: K4.map(k => ({ label: X.CTRL[k].name, color: X.CTRL[k].color, values: P(S[k], 16).values })),
+    x: { min: 0.1, max: 0.4, label: "tail MaxVio at d = 16", ticks: [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4], fmt: v => v.toFixed(2) } });
+  const ser = k => ({ name: X.CTRL[k].short, color: X.CTRL[k].color, markers: true,
+    pts: [0, 4, 16].map(d => [d, P(S[k], d).mean]), dots: [0, 4, 16].map(d => [d, P(S[k], d).values]) });
+  X.line(document.getElementById("vd"), { height: 300, series: K4.map(ser),
+    x: { min: -0.5, max: 16.5, label: "delay d (steps)", ticks: [0, 4, 16], fmt: v => "d = " + v },
+    y: { min: 0.1, max: 0.4, label: "tail MaxVio", ticks: [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4], fmt: v => v.toFixed(2) }, labelRoom: 110 });
+  const rows = [];
+  for (const d of [0, 4, 16]) for (const k of K4) rows.push({ k, d, t: P(S[k], d), ppl: P(S[k], d, "final_fw_ppl"), drop: P(S[k], d, "mean_drop"), _hl: k === "da" });
+  X.table(document.getElementById("t1"), [["controller", r => X.sw(r.k) + X.CTRL[r.k].name], ["delay", "d"],
+    ["tail MaxVio", r => `<b>${X.f(r.t.mean)}</b> ± ${X.f(r.t.sd)}`], ["per seed", r => r.t.values.map(v => X.f(v)).join(", ")],
+    ["FineWeb PPL", r => X.f(r.ppl.mean, 1) + " ± " + X.f(r.ppl.sd, 1)], ["drop %", r => X.f(100 * r.drop.mean, 1)]], rows);
+});
+X.draw(() => {
+  const T = DATA.e16_tune, g = (c, d) => (T.find(r => r.ctrl === c && r.delay === d) || {}).tail_maxvio;
+  const spec = [["fixed", "fixed:u=0.0003", "Fixed 0.0003"], ["fixed", "fixed:u=0.001", "Fixed 0.001 ✓"],
+    ["da", "delayaware:umax=0.001", "Delay-aware cap 0.001 ✓"],
+    ["pidi", "pidi:k=0.0003", "PID(I) 0.0003"], ["pidi", "pidi:k=0.001", "PID(I) 0.001"], ["pidi", "pidi:k=0.003", "PID(I) 0.003 ✓"],
+    ["idbal", "idbal:ki=0.001,kd=0.001", "ID Bal 0.001 ✓"], ["idbal", "idbal:ki=0.003,kd=0.003", "ID Bal 0.003"], ["idbal", "idbal:ki=0.006,kd=0.006", "ID Bal 0.006"]];
+  const cl = v => v == null ? null : Math.min(v, 0.6);
+  X.dumbbell(document.getElementById("tune"), { labelW: 200, aLabel: "d = 0", bLabel: "d = 16",
+    rows: spec.map(([k, c, l]) => { const a = g(c, 0), b = g(c, 16); return { label: l + (b > 0.6 ? " (d=16: " + b.toFixed(2) + ")" : ""), color: X.CTRL[k].color, a: cl(a), b: cl(b), delta: b - a }; }),
+    x: { min: 0.1, max: 0.6, label: "tail MaxVio, seed 10", ticks: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], fmt: v => v.toFixed(1) } });
+  const SH = DATA.e16_shift, rows = [];
+  for (const d of [0, 16]) for (const k of K4) {
+    const rr = SH.filter(r => r.ctrl === S[k] && r.delay === d); if (!rr.length) continue;
+    const ev = rr.flatMap(r => r.settle_after_shift), ok = ev.filter(v => v != null);
+    rows.push({ k, d, ok: ok.length, n: ev.length, tail: X.pick(rr, () => true, "tail_maxvio").mean, wiki: X.pick(rr, () => true, "final_wiki_ppl").mean, _hl: k === "da" });
+  }
+  X.table(document.getElementById("t2"), [["controller (data-shift runs)", r => X.sw(r.k) + X.CTRL[r.k].name], ["delay", "d"],
+    ["settled events", r => `<b>${r.ok} / ${r.n}</b>`], ["tail MaxVio", r => X.f(r.tail)], ["Wiki PPL", r => X.f(r.wiki, 0)]], rows);
+});
+</script>
+</body></html>
